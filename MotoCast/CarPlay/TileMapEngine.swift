@@ -26,14 +26,14 @@ public final class TileMapEngine {
         diskCacheURL = caches.appendingPathComponent("MotoCastTiles", isDirectory: true)
         try? FileManager.default.createDirectory(at: diskCacheURL, withIntermediateDirectories: true)
 
-        purgeLegacyCache()
-
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 8
         cfg.timeoutIntervalForResource = 12
         cfg.httpMaximumConnectionsPerHost = 6
         cfg.httpAdditionalHeaders = ["User-Agent": "MotoCast-iOS/0.2 (+https://github.com/Kiden450/MotoCast-iOS)"]
         session = URLSession(configuration: cfg)
+
+        purgeLegacyCache()
     }
 
     /// Elimina teselas antiguas de CartoDB ("API KEY REQUIRED") cacheadas en v0.1.0.

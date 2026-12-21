@@ -1,0 +1,41 @@
+{
+  "name": "MotoCast",
+  "subtitle": "Pantalla completa y modo CarPlay para QJMotor SRT 450 RX",
+  "description": "Proyección de pantalla completa estirada y modo CarPlay con pantalla apagada (sin velocímetro ni RPM) para la QJMotor SRT 450 RX y otras motos EasyConn/CarbitLink.",
+  "iconURL": "https://raw.githubusercontent.com/Kiden450/MotoCast-iOS/main/motocast-icon.png",
+  "website": "https://github.com/Kiden450/MotoCast-iOS",
+  "tintColor": "#10B981",
+  "apps": [
+    {
+      "name": "MotoCast",
+      "bundleIdentifier": "com.kiden450.motocast",
+      "developerName": "Kiden450",
+      "subtitle": "Mirroring estirado + CarPlay pantalla apagada",
+      "localizedDescription": "MotoCast proyecta tu iPhone en la pantalla TFT de tu QJMotor SRT 450 RX (y otras motos EasyConn/CarbitLink).\n\n• Modo 1 · Compartir pantalla: selector ReplayKit filtrado solo a MotoCast (como Carbit Ride), estirado a pantalla completa sin franjas laterales.\n• Modo 2 · CarPlay (pantalla apagada): mapa a pantalla completa + rutas paso a paso + reloj y música, SIN velocímetro ni RPM. Usa codificador H.264 por software (OpenH264) para seguir funcionando con el iPhone bloqueado.\n\nIMPORTANTE: Al instalar en AltStore Classic o SideStore, pulsa «Keep App Extensions / Mantener extensiones» para que funcione compartir pantalla.",
+      "iconURL": "https://raw.githubusercontent.com/Kiden450/MotoCast-iOS/main/motocast-icon.png",
+      "tintColor": "#10B981",
+      "category": "utilities",
+      "screenshots": [],
+      "versions": [
+        {
+          "version": "0.1.0",
+          "date": "2026-12-21T12:00:00Z",
+          "localizedDescription": "Primera versión de prueba (v0.1.0): dos modos limpios sin velocímetro/RPM, ajuste estirado para QJMotor SRT 450 RX, ReplayKit filtrado solo a MotoCast y diagnóstico completo.",
+          "downloadURL": "https://github.com/Kiden450/MotoCast-iOS/releases/download/v0.1.0/MotoCast-iOS.ipa",
+          "size": 0,
+          "minOSVersion": "17.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSLocalNetworkUsageDescription": "Descubre y proyecta por Wi-Fi a tu moto EasyConn/CarbitLink.",
+          "NSLocationWhenInUseUsageDescription": "Centra el mapa y guía tus rutas en el modo CarPlay.",
+          "NSLocationAlwaysAndWhenInUseUsageDescription": "Mantiene activo el GPS con la pantalla del iPhone apagada.",
+          "NSAppleMusicUsageDescription": "Muestra el título de la canción actual en la barra inferior del modo CarPlay."
+        }
+      }
+    }
+  ],
+  "news": []
+}

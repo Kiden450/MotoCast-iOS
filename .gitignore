@@ -1,0 +1,25 @@
+# Build outputs
+build/
+DerivedData/
+*.xcodeproj
+*.xcworkspace
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Vendored CI-built binaries
+Frameworks/
+Vendor/
+
+# macOS / Xcode
+.DS_Store
+xcuserdata/
+*.xcuserstate
+*.moved-aside
+*.hmap
+*.xccheckout
+*.scmblueprint
+
+# Swift / Go
+.build/
+.swiftpm/

@@ -1,0 +1,95 @@
+name: MotoCast
+options:
+  bundleIdPrefix: com.kiden450
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "1"
+    ENABLE_BITCODE: NO
+    CODE_SIGN_STYLE: Manual
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  MotoCast:
+    type: application
+    platform: iOS
+    sources:
+      - path: MotoCast
+      - path: Shared
+      - path: Resources/Assets.xcassets
+    settings:
+      base:
+        PRODUCT_NAME: MotoCast
+        PRODUCT_BUNDLE_IDENTIFIER: com.kiden450.motocast
+        INFOPLIST_FILE: MotoCast/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: MotoCast/Bridging/MotoCast-Bridging-Header.h
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/Vendor/OpenH264/include"
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/Vendor/OpenH264/lib"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lopenh264"
+          - "-lc++"
+          - "-lz"
+        CLANG_CXX_LANGUAGE_STANDARD: "c++17"
+        CLANG_CXX_LIBRARY: "libc++"
+        SWIFT_ENABLE_EXPLICIT_MODULES: NO
+    dependencies:
+      - framework: Frameworks/RideDaemon.xcframework
+        embed: false
+      - target: MotoCastBroadcast
+        embed: true
+      - sdk: VideoToolbox.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreVideo.framework
+      - sdk: CoreGraphics.framework
+      - sdk: CoreImage.framework
+      - sdk: CoreLocation.framework
+      - sdk: AVFoundation.framework
+      - sdk: MediaPlayer.framework
+      - sdk: ReplayKit.framework
+      - sdk: Network.framework
+      - sdk: libresolv.tbd
+
+  MotoCastBroadcast:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: MotoCastBroadcast
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_NAME: MotoCastBroadcast
+        PRODUCT_BUNDLE_IDENTIFIER: com.kiden450.motocast.broadcast
+        INFOPLIST_FILE: MotoCastBroadcast/Info.plist
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        SWIFT_ENABLE_EXPLICIT_MODULES: NO
+    dependencies:
+      - sdk: ReplayKit.framework
+      - sdk: VideoToolbox.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreVideo.framework
+      - sdk: CoreImage.framework
+      - sdk: Network.framework
+
+schemes:
+  MotoCast:
+    build:
+      targets:
+        MotoCast: all
+        MotoCastBroadcast: all
+    archive:
+      config: Release

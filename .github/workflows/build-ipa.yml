@@ -1,0 +1,164 @@
+name: Build MotoCast IPA
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check Xcode version
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Setup Go 1.25
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build RideDaemon.xcframework via gomobile
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/Frameworks"
+          rm -rf /tmp/ridedaemon-lib
+          git clone --depth 1 https://github.com/vincenzobpt/ridedaemon-lib.git /tmp/ridedaemon-lib
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          cd /tmp/ridedaemon-lib
+          go get golang.org/x/mobile/bind
+          gomobile init
+          gomobile bind -v -target=ios/arm64 -iosversion=17.0 \
+            -o "$GITHUB_WORKSPACE/Frameworks/RideDaemon.xcframework" \
+            ./hud/api
+          echo "=== Generated RideDaemon.xcframework headers ==="
+          find "$GITHUB_WORKSPACE/Frameworks/RideDaemon.xcframework" -name "*.h" -print -exec head -n 120 {} \;
+
+      - name: Build Cisco OpenH264 static library for iOS arm64
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/Vendor/OpenH264/lib"
+          mkdir -p "$GITHUB_WORKSPACE/Vendor/OpenH264/include/wels"
+          rm -rf /tmp/openh264
+          git clone --branch v2.5.0 --depth 1 https://github.com/cisco/openh264.git /tmp/openh264
+          cd /tmp/openh264
+          make OS=ios ARCH=arm64 SDK_MIN=17.0 USE_ASM=No HAVE_AVX2=No -j"$(sysctl -n hw.ncpu)" libopenh264.a
+          cp libopenh264.a "$GITHUB_WORKSPACE/Vendor/OpenH264/lib/"
+          cp codec/api/wels/*.h "$GITHUB_WORKSPACE/Vendor/OpenH264/include/wels/"
+          ls -lh "$GITHUB_WORKSPACE/Vendor/OpenH264/lib/libopenh264.a"
+          ls -la "$GITHUB_WORKSPACE/Vendor/OpenH264/include/wels/"
+
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          xcodegen generate
+          ls -la MotoCast.xcodeproj
+
+      - name: Build unsigned Release IPA (app + ReplayKit extension)
+        run: |
+          set -euo pipefail
+          rm -rf build Payload MotoCast-iOS.ipa
+          xcodebuild build \
+            -project MotoCast.xcodeproj \
+            -scheme MotoCast \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ENABLE_BITCODE=NO
+
+          APP_PATH="build/Build/Products/Release-iphoneos/MotoCast.app"
+          test -d "$APP_PATH"
+          echo "=== Verifying embedded PlugIns ==="
+          ls -la "$APP_PATH/PlugIns/" || true
+          test -d "$APP_PATH/PlugIns/MotoCastBroadcast.appex"
+
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r -y -q MotoCast-iOS.ipa Payload
+          ls -lh MotoCast-iOS.ipa
+          unzip -l MotoCast-iOS.ipa | grep -E "MotoCastBroadcast\.appex/" | head -n 20
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MotoCast-iOS-IPA
+          path: MotoCast-iOS.ipa
+          if-no-files-found: error
+
+      - name: Publish GitHub Release and update AltStore source.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            VERSION="${TAG#v}"
+          else
+            VERSION="$(grep 'MARKETING_VERSION:' project.yml | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')"
+            TAG="v${VERSION}"
+          fi
+          DATE_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          IPA_SIZE="$(stat -f%z MotoCast-iOS.ipa)"
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/MotoCast-iOS.ipa"
+
+          echo "Publishing release ${TAG} (version ${VERSION}, ${IPA_SIZE} bytes)"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" MotoCast-iOS.ipa --clobber
+          else
+            gh release create "$TAG" MotoCast-iOS.ipa \
+              --title "MotoCast ${VERSION}" \
+              --notes "Build automático de MotoCast ${VERSION} para iOS 17+ (QJMotor SRT 450 RX y motos EasyConn/CarbitLink). Instala en AltStore Classic pulsando «Keep App Extensions / Mantener extensiones»."
+          fi
+
+          python3 - "$VERSION" "$DATE_ISO" "$DOWNLOAD_URL" "$IPA_SIZE" <<'PY'
+          import json, sys
+          version, date_iso, dl_url, size_str = sys.argv[1:5]
+          size = int(size_str)
+          with open("source.json", "r", encoding="utf-8") as f:
+              src = json.load(f)
+          app = src["apps"][0]
+          versions = app.get("versions", [])
+          entry = {
+              "version": version,
+              "date": date_iso,
+              "localizedDescription": "Build automático v" + version + ": modo Compartir Pantalla estirado (solo MotoCast en selector ReplayKit) y modo CarPlay pantalla apagada con OpenH264 CPU, sin velocímetro ni RPM.",
+              "downloadURL": dl_url,
+              "size": size,
+              "minOSVersion": "17.0"
+          }
+          versions = [v for v in versions if v.get("version") != version]
+          versions.insert(0, entry)
+          app["versions"] = versions
+          with open("source.json", "w", encoding="utf-8") as f:
+              json.dump(src, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet source.json; then
+            git add source.json
+            git commit -m "chore: update AltStore source.json for ${TAG} [skip ci]"
+            git push origin HEAD:main
+          fi

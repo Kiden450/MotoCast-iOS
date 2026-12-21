@@ -149,7 +149,7 @@ public final class DualH264Encoder {
             _ = swEncoder.configure(withWidth: Int32(w), height: Int32(h), fps: Int32(f), bitrateBps: Int32(b))
         }
         var isKey: ObjCBool = false
-        if let encoded = swEncoder.encodePixelBuffer(pixelBuffer, isKeyframe: &isKey), !encoded.isEmpty {
+        if let encoded = swEncoder.encode(pixelBuffer, isKeyframe: &isKey), !encoded.isEmpty {
             activeKind = .softwareOpenH264
             onEncodedFrame?(encoded, isKey.boolValue)
         }

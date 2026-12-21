@@ -279,7 +279,13 @@ struct HomeView: View {
 
             // Buscador de destino
             HStack(spacing: 8) {
-                TextField("Buscar destino...", text: $store.navigation.searchQuery)
+                TextField(
+                    "Buscar destino...",
+                    text: Binding(
+                        get: { store.navigation.searchQuery },
+                        set: { store.navigation.searchQuery = $0 }
+                    )
+                )
                     .textFieldStyle(.roundedBorder)
                     .submitLabel(.search)
                     .onSubmit {

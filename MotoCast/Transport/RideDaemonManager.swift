@@ -104,7 +104,7 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
 
             do {
                 try activeSession.setECHost(host)
-                try activeSession.startSession()
+                try activeSession.start()
                 self.appendLog("Sesión EasyConn iniciada correctamente en \(bike.ip):\(bike.port)")
                 DispatchQueue.main.async {
                     self.phase = .connected
@@ -121,7 +121,7 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
         session = nil
         if let existing = existing {
             sessionQueue.async {
-                try? existing.stopSession()
+                try? existing.stop()
             }
         }
         DispatchQueue.main.async {

@@ -1,169 +1,220 @@
 import Foundation
-import Network
+import Darwin
 
-/// Servidor TCP loopback (`127.0.0.1:59420`) en la app principal que recibe los
-/// frames H.264 Annex-B enviados por la extensión ReplayKit (`MotoCastBroadcast`)
-/// y le envía al instante la configuración activa (resolución, escalado, rotación, márgenes).
+/// Servidor TCP loopback (`127.0.0.1:59420`) basado en sockets BSD POSIX.
+/// Recibe los frames H.264 Annex-B desde `MotoCastBroadcast` y envía la configuración
+/// activa sin depender del path-satisfaction de `Network.framework`.
 public final class LoopbackFrameServer: ObservableObject {
     @Published public private(set) var isListening = false
     @Published public private(set) var isBroadcastConnected = false
     @Published public private(set) var broadcastStatus = "Esperando compartir pantalla..."
+    @Published public private(set) var mirrorFramesReceived: Int = 0
 
     public var onVideoFrame: ((Data) -> Void)?
     public var onLog: ((String) -> Void)?
     public var configProvider: (() -> MirrorHandshakeConfig)?
 
-    private var listener: NWListener?
-    private var activeConnection: NWConnection?
+    private let stateLock = NSLock()
+    private let sendLock = NSLock()
+    private var serverFD: Int32 = -1
+    private var clientFD: Int32 = -1
+    private var running = false
     private let decoder = LoopbackFrameDecoder()
-    private let queue = DispatchQueue(label: "com.kiden450.motocast.loopback", qos: .userInteractive)
+    private let acceptQueue = DispatchQueue(label: "com.kiden450.motocast.loopback.accept", qos: .userInteractive)
 
     public func start() {
-        queue.async { [weak self] in
-            guard let self = self else { return }
-            if self.listener != nil { return }
+        stateLock.lock()
+        if running {
+            stateLock.unlock()
+            return
+        }
+        running = true
+        stateLock.unlock()
 
-            guard let port = NWEndpoint.Port(rawValue: LoopbackProtocol.port) else {
-                self.onLog?("[Loopback] Puerto inválido \(LoopbackProtocol.port)")
-                return
-            }
-
-            let params = NWParameters.tcp
-            params.allowLocalEndpointReuse = true
-            params.requiredLocalEndpoint = NWEndpoint.hostPort(
-                host: NWEndpoint.Host(LoopbackProtocol.host),
-                port: port
-            )
-
-            do {
-                let listener = try NWListener(using: params)
-                listener.stateUpdateHandler = { [weak self] state in
-                    guard let self = self else { return }
-                    switch state {
-                    case .ready:
-                        self.onLog?("[Loopback] Escuchando en \(LoopbackProtocol.host):\(LoopbackProtocol.port)")
-                        DispatchQueue.main.async { self.isListening = true }
-                    case .failed(let error):
-                        self.onLog?("[Loopback] Error listener: \(error.localizedDescription)")
-                        DispatchQueue.main.async { self.isListening = false }
-                        self.listener = nil
-                    case .cancelled:
-                        DispatchQueue.main.async { self.isListening = false }
-                    default:
-                        break
-                    }
-                }
-                listener.newConnectionHandler = { [weak self] conn in
-                    self?.handleNewConnection(conn)
-                }
-                self.listener = listener
-                listener.start(queue: self.queue)
-            } catch {
-                self.onLog?("[Loopback] No se pudo iniciar NWListener: \(error.localizedDescription)")
-            }
+        acceptQueue.async { [weak self] in
+            self?.runAcceptLoop()
         }
     }
 
     public func stop() {
-        queue.async { [weak self] in
-            guard let self = self else { return }
-            self.activeConnection?.cancel()
-            self.activeConnection = nil
-            self.listener?.cancel()
-            self.listener = nil
-            self.decoder.reset()
-            DispatchQueue.main.async {
-                self.isListening = false
-                self.isBroadcastConnected = false
-                self.broadcastStatus = "Detenido"
-            }
+        stateLock.lock()
+        running = false
+        let sfd = serverFD
+        let cfd = clientFD
+        serverFD = -1
+        clientFD = -1
+        stateLock.unlock()
+
+        if cfd >= 0 {
+            Darwin.shutdown(cfd, SHUT_RDWR)
+            Darwin.close(cfd)
+        }
+        if sfd >= 0 {
+            Darwin.shutdown(sfd, SHUT_RDWR)
+            Darwin.close(sfd)
+        }
+
+        DispatchQueue.main.async {
+            self.isListening = false
+            self.isBroadcastConnected = false
+            self.broadcastStatus = "Detenido"
         }
     }
 
     public func sendConfigUpdate(_ config: MirrorHandshakeConfig) {
-        queue.async { [weak self] in
-            guard let self = self,
-                  let conn = self.activeConnection,
-                  let packet = LoopbackProtocol.encodeConfig(config) else { return }
-            conn.send(content: packet, completion: .contentProcessed { _ in })
-        }
+        guard let packet = LoopbackProtocol.encodeConfig(config) else { return }
+        _ = sendPacket(packet)
     }
 
     public func sendKeyframeRequest() {
-        queue.async { [weak self] in
-            guard let self = self, let conn = self.activeConnection else { return }
-            let packet = LoopbackProtocol.encodeKeyframeRequest()
-            conn.send(content: packet, completion: .contentProcessed { _ in })
-        }
+        let packet = LoopbackProtocol.encodeKeyframeRequest()
+        _ = sendPacket(packet)
     }
 
-    private func handleNewConnection(_ conn: NWConnection) {
-        activeConnection?.cancel()
-        activeConnection = conn
-        decoder.reset()
+    private func sendPacket(_ packet: Data) -> Bool {
+        stateLock.lock()
+        let fd = clientFD
+        stateLock.unlock()
+        guard fd >= 0 else { return false }
 
-        conn.stateUpdateHandler = { [weak self] state in
-            guard let self = self else { return }
-            switch state {
-            case .ready:
-                self.onLog?("[Loopback] Extensión ReplayKit conectada")
-                DispatchQueue.main.async {
-                    self.isBroadcastConnected = true
-                    self.broadcastStatus = "Compartiendo pantalla en vivo"
+        sendLock.lock()
+        let ok = POSIXLoopbackSocket.sendAll(fd: fd, data: packet)
+        sendLock.unlock()
+        return ok
+    }
+
+    private func runAcceptLoop() {
+        let sfd = POSIXLoopbackSocket.createListener(port: LoopbackProtocol.port)
+        guard sfd >= 0 else {
+            let errCode = errno
+            onLog?("[Loopback] Error POSIX bind/listen en \(LoopbackProtocol.port): errno=\(errCode)")
+            stateLock.lock()
+            running = false
+            stateLock.unlock()
+            DispatchQueue.main.async { self.isListening = false }
+            return
+        }
+
+        stateLock.lock()
+        serverFD = sfd
+        stateLock.unlock()
+
+        onLog?("[Loopback] Escuchando (POSIX TCP) en \(LoopbackProtocol.host):\(LoopbackProtocol.port)")
+        DispatchQueue.main.async {
+            self.isListening = true
+        }
+
+        while true {
+            stateLock.lock()
+            let stillRunning = running
+            stateLock.unlock()
+            guard stillRunning else { break }
+
+            var clientAddr = sockaddr_in()
+            var clientLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let cfd = withUnsafeMutablePointer(to: &clientAddr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    Darwin.accept(sfd, sa, &clientLen)
                 }
-                if let cfg = self.configProvider?(),
-                   let packet = LoopbackProtocol.encodeConfig(cfg) {
-                    conn.send(content: packet, completion: .contentProcessed { _ in })
-                    self.onLog?("[Loopback] Config enviada: \(cfg.width)x\(cfg.height) \(cfg.scaleMode.rawValue) rot=\(cfg.rotation.rawValue)°")
-                }
-                self.receiveNext(on: conn)
+            }
 
-            case .failed(let error):
-                self.onLog?("[Loopback] Extensión desconectada: \(error.localizedDescription)")
-                self.cleanupConnection(conn)
-
-            case .cancelled:
-                self.cleanupConnection(conn)
-
-            default:
+            if cfd < 0 {
+                if errno == EINTR { continue }
                 break
             }
+
+            POSIXLoopbackSocket.configureCommonOptions(fd: cfd)
+            handleClient(fd: cfd)
         }
-        conn.start(queue: queue)
+
+        stateLock.lock()
+        if serverFD == sfd { serverFD = -1 }
+        running = false
+        stateLock.unlock()
+        Darwin.close(sfd)
+        DispatchQueue.main.async {
+            self.isListening = false
+        }
     }
 
-    private func receiveNext(on conn: NWConnection) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 256 * 1024) { [weak self] data, _, isComplete, error in
-            guard let self = self else { return }
-            if let data = data, !data.isEmpty {
-                let messages = self.decoder.append(data)
-                for (type, payload) in messages {
-                    switch type {
-                    case .videoFrame:
-                        self.onVideoFrame?(payload)
-                    case .status:
-                        if let text = String(data: payload, encoding: .utf8) {
-                            self.onLog?("[Broadcast] \(text)")
-                            DispatchQueue.main.async {
-                                self.broadcastStatus = text
-                            }
-                        }
-                    default:
-                        break
+    private func handleClient(fd: Int32) {
+        stateLock.lock()
+        let previousFD = clientFD
+        clientFD = fd
+        stateLock.unlock()
+
+        if previousFD >= 0 {
+            Darwin.shutdown(previousFD, SHUT_RDWR)
+            Darwin.close(previousFD)
+        }
+
+        decoder.reset()
+        onLog?("[Loopback] Extensión ReplayKit conectada (POSIX fd=\(fd))")
+        DispatchQueue.main.async {
+            self.isBroadcastConnected = true
+            self.mirrorFramesReceived = 0
+            self.broadcastStatus = "Extensión conectada"
+        }
+
+        if let cfg = configProvider?(), let packet = LoopbackProtocol.encodeConfig(cfg) {
+            _ = sendPacket(packet)
+            onLog?("[Loopback] Config enviada: \(cfg.width)x\(cfg.height) \(cfg.scaleMode.rawValue) fps=\(cfg.fps) rot=\(cfg.rotation.rawValue)°")
+        }
+
+        var localFrames = 0
+        var recvBuf = [UInt8](repeating: 0, count: 64 * 1024)
+
+        while true {
+            let n = recvBuf.withUnsafeMutableBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return -1 }
+                return Darwin.recv(fd, base, raw.count, 0)
+            }
+
+            if n <= 0 {
+                if n < 0 && errno == EINTR { continue }
+                onLog?("[Loopback] Conexión ReplayKit cerrada (n=\(n), errno=\(errno))")
+                break
+            }
+
+            let chunk = Data(bytes: recvBuf, count: n)
+            let messages = decoder.append(chunk)
+            for (type, payload) in messages {
+                switch type {
+                case .videoFrame:
+                    localFrames += 1
+                    if localFrames == 1 {
+                        onLog?("[Loopback] ¡Primer frame H.264 recibido desde ReplayKit! (\(payload.count) B)")
                     }
+                    if localFrames == 1 || localFrames % 30 == 0 {
+                        let count = localFrames
+                        DispatchQueue.main.async {
+                            self.mirrorFramesReceived = count
+                            self.broadcastStatus = "Compartiendo en vivo (\(count) frames)"
+                        }
+                    }
+                    onVideoFrame?(payload)
+
+                case .status:
+                    if let text = String(data: payload, encoding: .utf8) {
+                        onLog?("[Broadcast] \(text)")
+                        DispatchQueue.main.async {
+                            self.broadcastStatus = text
+                        }
+                    }
+
+                default:
+                    break
                 }
             }
-            if isComplete || error != nil {
-                self.cleanupConnection(conn)
-                return
-            }
-            self.receiveNext(on: conn)
         }
-    }
 
-    private func cleanupConnection(_ conn: NWConnection) {
-        if activeConnection === conn {
-            activeConnection = nil
+        Darwin.close(fd)
+        stateLock.lock()
+        let wasActive = (clientFD == fd)
+        if wasActive { clientFD = -1 }
+        stateLock.unlock()
+
+        if wasActive {
             decoder.reset()
             DispatchQueue.main.async {
                 self.isBroadcastConnected = false

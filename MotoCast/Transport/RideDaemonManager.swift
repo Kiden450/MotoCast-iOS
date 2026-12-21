@@ -9,7 +9,8 @@ public enum ConnectionPhase: String {
 }
 
 /// Gestiona la sesión EasyConn/CarbitLink a través de `RideDaemon.xcframework`
-/// (generado desde `vincenzobpt/ridedaemon-lib`).
+/// y persiste en disco el último diagnóstico de sesión para que no se pierda
+/// al cerrar la app al llegar a casa.
 public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallbackProtocol {
     @Published public private(set) var phase: ConnectionPhase = .disconnected
     @Published public private(set) var connectedBike: DiscoveredBike?
@@ -21,21 +22,72 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
     @Published public private(set) var framesSent: Int = 0
     @Published public private(set) var currentFPS: Double = 0
     @Published public private(set) var logs: [String] = []
+    @Published public private(set) var savedSessionReport: String = ""
 
-    /// Se llama cuando la moto pide refrescar el stream (MediaCtrlChk / cmd 112).
     public var onKeyframeRequested: (() -> Void)?
-    /// Se llama cuando se negocia la resolución del TFT en MediaCtrlInit (cmd 16).
     public var onGeometryNegotiated: ((Int, Int) -> Void)?
 
     private var session: ApiMobileSession?
     private let sessionQueue = DispatchQueue(label: "com.kiden450.motocast.ridedaemon", qos: .userInteractive)
+    private let persistQueue = DispatchQueue(label: "com.kiden450.motocast.diagnostics.disk", qos: .utility)
     private var fpsWindowStart = CFAbsoluteTimeGetCurrent()
     private var fpsWindowFrames = 0
+    private var lastPersistTime: CFAbsoluteTime = 0
+    private var snapshotConfig = StreamConfig()
+    private var snapshotEncoder = ActiveEncoderKind.idle.rawValue
+    private var snapshotExtInfo = ""
+
     private let dateFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss.SSS"
         return f
     }()
+
+    private static var reportFileURL: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+        return docs.appendingPathComponent("last_session_diagnostics.txt")
+    }
+
+    public override init() {
+        super.init()
+        loadSavedSession()
+    }
+
+    public func updateSnapshotContext(config: StreamConfig, activeEncoder: String, extensionInfo: String) {
+        snapshotConfig = config
+        snapshotEncoder = activeEncoder
+        snapshotExtInfo = extensionInfo
+    }
+
+    public func loadSavedSession() {
+        if let text = try? String(contentsOf: Self.reportFileURL, encoding: .utf8), !text.isEmpty {
+            DispatchQueue.main.async {
+                self.savedSessionReport = text
+            }
+        }
+    }
+
+    public func clearSavedSession() {
+        try? FileManager.default.removeItem(at: Self.reportFileURL)
+        DispatchQueue.main.async {
+            self.savedSessionReport = ""
+        }
+    }
+
+    private func persistSnapshotIfNeeded(force: Bool = false) {
+        let now = CFAbsoluteTimeGetCurrent()
+        if !force && now - lastPersistTime < 2.0 {
+            return
+        }
+        lastPersistTime = now
+        let report = buildReportString(includeSavedHeader: false)
+        persistQueue.async {
+            try? report.write(to: Self.reportFileURL, atomically: true, encoding: .utf8)
+            DispatchQueue.main.async {
+                self.savedSessionReport = report
+            }
+        }
+    }
 
     public func appendLog(_ message: String) {
         let stamp = dateFormatter.string(from: Date())
@@ -44,6 +96,9 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
             self.logs.append(line)
             if self.logs.count > 250 {
                 self.logs.removeFirst(self.logs.count - 250)
+            }
+            if message.contains("[Loopback]") || message.contains("[Broadcast]") || message.contains("ERROR") || message.contains("FATAL") || message.contains("[GPX]") {
+                self.persistSnapshotIfNeeded(force: message.contains("Primer frame"))
             }
         }
     }
@@ -67,6 +122,7 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
             self.negotiatedHeight = 0
             self.supportExtendProtocol = nil
             self.lastScreenConfJSON = ""
+            self.persistSnapshotIfNeeded(force: true)
         }
         appendLog("Conectando a \(bike.ip):\(bike.port) pkg=\(bike.packageName) (\(bike.source))...")
 
@@ -78,7 +134,6 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
                 return
             }
 
-            // Ajustes críticos para motos QJMotor / Benelli / Voge / Zontes
             config.proactivePxcHeartbeatEnabled = true
             config.plainVideoFramingAllowed = true
             config.timeZoneID = TimeZone.current.identifier
@@ -108,6 +163,7 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
                 self.appendLog("Sesión EasyConn iniciada correctamente en \(bike.ip):\(bike.port)")
                 DispatchQueue.main.async {
                     self.phase = .connected
+                    self.persistSnapshotIfNeeded(force: true)
                 }
             } catch {
                 self.session = nil
@@ -127,6 +183,7 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
         DispatchQueue.main.async {
             if self.phase != .disconnected {
                 self.appendLog("Sesión desconectada.")
+                self.persistSnapshotIfNeeded(force: true)
             }
             self.phase = .disconnected
             self.currentFPS = 0
@@ -149,6 +206,7 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
                 DispatchQueue.main.async {
                     self.currentFPS = measuredFPS
                     self.framesSent += countDelta
+                    self.persistSnapshotIfNeeded(force: false)
                 }
             }
         }
@@ -159,6 +217,7 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
         DispatchQueue.main.async {
             self.phase = .error
             self.lastError = msg
+            self.persistSnapshotIfNeeded(force: true)
         }
     }
 
@@ -171,12 +230,12 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
             DispatchQueue.main.async {
                 self.phase = .error
                 self.lastError = text
+                self.persistSnapshotIfNeeded(force: true)
             }
         }
     }
 
     public func onEvent(_ time: Int64, source: Int, command: Int, payload: Data?) {
-        // source: 2 = PXC, 3 = MediaControl, 4 = Transport (ver ridedaemon-lib hud/core/cfmoto.go)
         if source == 3 {
             handleMediaControlEvent(command: command, payload: payload)
         } else if source == 2 {
@@ -202,6 +261,7 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
         appendLog("RideDaemon notificó cierre de sesión (onStopped).")
         session = nil
         DispatchQueue.main.async {
+            self.persistSnapshotIfNeeded(force: true)
             if self.phase != .error {
                 self.phase = .disconnected
             }
@@ -233,6 +293,7 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
                     self.negotiatedHeight = height
                 }
                 self.supportExtendProtocol = extProto
+                self.persistSnapshotIfNeeded(force: true)
                 if width >= 64 && height >= 64 {
                     self.onGeometryNegotiated?(width, height)
                 }
@@ -243,9 +304,10 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
             appendLog("MediaCtrlScreenConf (96): \(json)")
             DispatchQueue.main.async {
                 self.lastScreenConfJSON = json
+                self.persistSnapshotIfNeeded(force: true)
             }
 
-        case 112: // MediaCtrlChk (STREAM_START -> pide IDR inmediato)
+        case 112: // MediaCtrlChk
             appendLog("MediaCtrlChk (112): Moto solicita keyframe IDR inmediato")
             onKeyframeRequested?()
 
@@ -254,26 +316,37 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
         }
     }
 
-    public func exportDiagnostics(config: StreamConfig, activeEncoder: String, extensionInfo: String) -> String {
+    private func buildReportString(includeSavedHeader: Bool) -> String {
         let bikeStr = connectedBike.map { "\($0.ip):\($0.port) pkg=\($0.packageName) (\($0.source))" } ?? "ninguna"
+        let header = includeSavedHeader ? "=== MotoCast Diagnostics (actual) ===" : "=== MotoCast Última Sesión Guardada ==="
         let lines = [
-            "=== MotoCast Diagnostics ===",
+            header,
             "Fecha: \(ISO8601DateFormatter().string(from: Date()))",
             "Fase: \(phase.rawValue)",
             "Moto: \(bikeStr)",
             "Resolución negociada (cmd 16): \(negotiatedWidth)x\(negotiatedHeight)",
             "supportExtendProtocol: \(supportExtendProtocol.map(String.init) ?? "no recibido")",
             "MediaCtrlScreenConf (cmd 96): \(lastScreenConfJSON.isEmpty ? "no recibido" : lastScreenConfJSON)",
-            "Codificador activo: \(activeEncoder)",
+            "Codificador activo: \(snapshotEncoder)",
             "FPS saliente: \(String(format: "%.1f", currentFPS)) | Frames enviados: \(framesSent)",
-            "Escalado: \(config.scaleMode.rawValue) | Comp. aspecto: \(String(format: "%.2f", config.aspectCompensation)) | Rotación: \(config.rotation.rawValue)°",
-            "Márgenes: T=\(config.margins.top) B=\(config.margins.bottom) L=\(config.margins.left) R=\(config.margins.right)",
-            "Preset resolución: \(config.resolutionPreset.rawValue)",
-            "Extensión ReplayKit: \(extensionInfo)",
+            "Escalado: \(snapshotConfig.scaleMode.rawValue) | Comp. aspecto: \(String(format: "%.2f", snapshotConfig.aspectCompensation)) | Rotación: \(snapshotConfig.rotation.rawValue)°",
+            "Mapa CarPlay: \(snapshotConfig.mapStyle.rawValue) | Zoom: \(snapshotConfig.mapZoom)",
+            "Márgenes: T=\(snapshotConfig.margins.top) B=\(snapshotConfig.margins.bottom) L=\(snapshotConfig.margins.left) R=\(snapshotConfig.margins.right)",
+            "Preset resolución: \(snapshotConfig.resolutionPreset.rawValue)",
+            "Extensión ReplayKit: \(snapshotExtInfo)",
             "Último error: \(lastError.isEmpty ? "ninguno" : lastError)",
             "",
             "--- Log reciente ---"
         ] + logs.suffix(80)
         return lines.joined(separator: "\n")
+    }
+
+    public func exportDiagnostics(config: StreamConfig, activeEncoder: String, extensionInfo: String) -> String {
+        updateSnapshotContext(config: config, activeEncoder: activeEncoder, extensionInfo: extensionInfo)
+        let current = buildReportString(includeSavedHeader: true)
+        if connectedBike == nil && !savedSessionReport.isEmpty {
+            return current + "\n\n" + savedSessionReport
+        }
+        return current
     }
 }

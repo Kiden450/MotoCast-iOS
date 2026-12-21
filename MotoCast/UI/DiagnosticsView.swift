@@ -15,7 +15,8 @@ struct DiagnosticsView: View {
                     row("Resolución cmd 16", store.daemon.negotiatedWidth > 0 ? "\(store.daemon.negotiatedWidth) × \(store.daemon.negotiatedHeight)" : "Sin negociar")
                     row("supportExtendProtocol", store.daemon.supportExtendProtocol.map(String.init) ?? "—")
                     row("Codificador activo", store.activeEncoderText)
-                    row("FPS / Frames", "\(String(format: "%.1f", store.daemon.currentFPS)) fps · \(store.daemon.framesSent)")
+                    row("FPS / Frames enviados", "\(String(format: "%.1f", store.daemon.currentFPS)) fps · \(store.daemon.framesSent)")
+                    row("Frames ReplayKit (Modo 1)", "\(store.loopback.mirrorFramesReceived)")
                     row("Extensión ReplayKit", BroadcastExtensionDetector.describe())
                 }
 
@@ -45,8 +46,20 @@ struct DiagnosticsView: View {
                             .foregroundStyle(Color.emeraldAccent)
                     }
 
-                    Button("Limpiar registro", role: .destructive) {
+                    Button("Limpiar registro actual", role: .destructive) {
                         store.daemon.clearLogs()
+                    }
+                }
+
+                if !store.daemon.savedSessionReport.isEmpty {
+                    Section("Última sesión guardada (persiste al cerrar la app)") {
+                        Text(store.daemon.savedSessionReport)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                        Button("Borrar sesión guardada", role: .destructive) {
+                            store.daemon.clearSavedSession()
+                        }
                     }
                 }
 

@@ -5,13 +5,13 @@ App open-source (GPL-3.0) pensada específicamente para la **QJMotor SRT 450 RX*
 ## Qué soluciona frente a MOTO-HUB
 
 - **Solo 2 modos claros y limpios** (sin velocímetro, sin RPM, sin marcha ni datos duplicados del panel inferior fijo de la moto):
-  1. **Modo 1 · Compartir pantalla**: proyecta la pantalla completa del iPhone **estirada** para ocupar el 100% del TFT sin franjas negras laterales. El selector ReplayKit detecta dinámicamente el Bundle ID re-firmado por AltStore para que **solo aparezca MotoCast** (igual que Carbit Ride).
-  2. **Modo 2 · CarPlay (pantalla apagada)**: mapa a pantalla completa (CartoDB Dark Matter / Voyager), búsqueda de destinos, rutas paso a paso con voz en español (`AVSpeechSynthesizer`) y barra inferior compacta (solo reloj y canción actual). Renderiza en CPU (`CoreGraphics`) y cambia automáticamente de `VideoToolbox` (HW) a `Cisco OpenH264` (CPU) cuando apagas o bloqueas la pantalla del iPhone. También incluye botón **OLED** negro absoluto.
+  1. **Modo 1 · Compartir pantalla**: proyecta la pantalla completa del iPhone **estirada** para ocupar el 100% del TFT sin franjas negras laterales. Usa sockets **POSIX BSD** en loopback + refresco estático automático para máxima fiabilidad en Wi-Fi de moto sin internet, y añade accesos rápidos en 1 toque a **Google Maps, Waze, Apple Maps, OsmAnd, DMD2 y Wikiloc**. El selector ReplayKit detecta dinámicamente el Bundle ID re-firmado por AltStore para que **solo aparezca MotoCast** (igual que Carbit Ride).
+  2. **Modo 2 · CarPlay (pantalla apagada)**: 5 estilos de mapa gratuitos **sin API key** (**Callejero Oscuro**, **Callejero Claro**, **OpenStreetMap**, **Moto/Trail OpenTopoMap** y **Satélite**), búsqueda de destinos, rutas paso a paso con voz en español, **importación de archivos `.gpx`** (exportados desde OsmAnd, DMD2, Wikiloc, Kurviger o Calimoto) y barra inferior compacta (reloj y canción actual). Renderiza en CPU (`CoreGraphics`) y cambia automáticamente de `VideoToolbox` (HW) a `Cisco OpenH264` (CPU) cuando apagas o bloqueas la pantalla del iPhone. También incluye botón **OLED** negro absoluto.
 - **Ajustes para el TFT vertical de la QJMotor SRT 450 RX**:
   - Modo de escalado: **Estirar** (por defecto), **Recortar** o **Ajustar**.
   - Slider de **compensación horizontal** (`0.50x` – `2.00x`) para corregir texto/mapa achatado.
   - Márgenes independientes por borde, rotación y presets de resolución.
-- **Pestaña Diagnóstico**: muestra resolución negociada (`MediaCtrlInit`), `supportExtendProtocol`, `MediaCtrlScreenConf`, codificador activo (HW vs OpenH264), FPS, estado de la extensión ReplayKit y botón **Copiar diagnóstico**.
+- **Pestaña Diagnóstico (con guardado persistente)**: guarda la última sesión en disco aunque cierres la app al llegar a casa, mostrando resolución negociada (`MediaCtrlInit`), `supportExtendProtocol`, `MediaCtrlScreenConf`, codificador activo, FPS, frames ReplayKit y botón **Copiar diagnóstico**.
 
 ## Instalación en iPhone (AltStore Classic / SideStore)
 

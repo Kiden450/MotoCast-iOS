@@ -46,6 +46,7 @@ public final class MotoCastStore: ObservableObject {
             nowPlaying: nowPlaying
         )
         self.extensionInfo = BroadcastExtensionDetector.describe()
+        self.daemon.updateSnapshotContext(config: saved, activeEncoder: self.activeEncoderText, extensionInfo: self.extensionInfo)
 
         wireCallbacks()
         forwardNestedChanges()
@@ -114,7 +115,9 @@ public final class MotoCastStore: ObservableObject {
         }
         carPlay.onEncoderChanged = { [weak self] kind in
             DispatchQueue.main.async {
-                self?.activeEncoderText = kind.rawValue
+                guard let self = self else { return }
+                self.activeEncoderText = kind.rawValue
+                self.daemon.updateSnapshotContext(config: self.config, activeEncoder: kind.rawValue, extensionInfo: self.extensionInfo)
             }
         }
         carPlay.onLog = { [weak daemonRef] msg in
@@ -129,14 +132,16 @@ public final class MotoCastStore: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.carPlay.setBackgroundMode(true)
+            guard let self = self, self.carPlay.isRunning else { return }
+            self.carPlay.setBackgroundMode(true)
         }
         NotificationCenter.default.addObserver(
             forName: UIApplication.willEnterForegroundNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.carPlay.setBackgroundMode(false)
+            guard let self = self else { return }
+            self.carPlay.setBackgroundMode(false)
         }
     }
 
@@ -157,6 +162,7 @@ public final class MotoCastStore: ObservableObject {
     }
 
     public func pushUpdatedConfigToPipelines() {
+        daemon.updateSnapshotContext(config: config, activeEncoder: activeEncoderText, extensionInfo: extensionInfo)
         let handshake = makeMirrorHandshakeConfig()
         loopback.sendConfigUpdate(handshake)
         carPlay.updateConfig(
@@ -213,6 +219,6 @@ public final class MotoCastStore: ObservableObject {
         config.rotation = .deg0
         config.aspectCompensation = 1.0
         config.margins = EdgeMargins()
-        config.mapTheme = .dark
+        config.mapStyle = .streetDark
     }
 }

@@ -80,17 +80,55 @@ public enum ResolutionPreset: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-/// Tema visual del mapa en modo CarPlay.
-public enum CarPlayMapTheme: String, Codable, CaseIterable, Identifiable {
-    case dark
-    case light
+/// Estilo de mapa gratuito sin API key para el modo CarPlay.
+public enum CarPlayMapStyle: String, Codable, CaseIterable, Identifiable {
+    case streetDark
+    case streetLight
+    case osm
+    case topo
+    case satellite
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
-        case .dark: return "Oscuro (CartoDB Dark)"
-        case .light: return "Claro (CartoDB Voyager)"
+        case .streetDark: return "Callejero Oscuro (Noche)"
+        case .streetLight: return "Callejero Claro (ESRI)"
+        case .osm: return "OpenStreetMap (Detalle)"
+        case .topo: return "Moto / Trail (OpenTopoMap)"
+        case .satellite: return "Satélite (ESRI)"
+        }
+    }
+
+    public var shortName: String {
+        switch self {
+        case .streetDark: return "Oscuro"
+        case .streetLight: return "Claro"
+        case .osm: return "OSM"
+        case .topo: return "Trail"
+        case .satellite: return "Satélite"
+        }
+    }
+
+    public var isDarkUI: Bool {
+        switch self {
+        case .streetDark, .satellite:
+            return true
+        case .streetLight, .osm, .topo:
+            return false
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self)) ?? "streetDark"
+        switch raw {
+        case "dark", "streetDark": self = .streetDark
+        case "light", "streetLight": self = .streetLight
+        case "osm": self = .osm
+        case "topo": self = .topo
+        case "satellite": self = .satellite
+        default: self = .streetDark
         }
     }
 }
@@ -124,8 +162,6 @@ public struct StreamConfig: Codable, Equatable {
 
     /// Compensación anamórfica horizontal para corregir texto/mapa achatado
     /// en pantallas TFT verticales como la de la QJMotor SRT 450 RX.
-    /// 1.0 = sin compensación, >1.0 = ensancha el contenido horizontalmente,
-    /// <1.0 = estrecha el contenido horizontalmente.
     public var aspectCompensation: Double = 1.0
 
     // Rendimiento H.264
@@ -134,11 +170,11 @@ public struct StreamConfig: Codable, Equatable {
     public var bitrateMbps: Double = 2.0
 
     // Opciones de modo CarPlay (sin velocímetro ni RPM)
-    public var mapTheme: CarPlayMapTheme = .dark
+    public var mapStyle: CarPlayMapStyle = .streetDark
     public var headingUp: Bool = true
     public var showBottomDock: Bool = true
     public var voiceGuidanceEnabled: Bool = true
-    public var mapZoom: Int = 16
+    public var mapZoom: Int = 15
 
     // Conexión manual opcional
     public var manualHostIP: String = ""
@@ -146,6 +182,62 @@ public struct StreamConfig: Codable, Equatable {
     public var manualPackageName: String = ""
 
     public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case scaleMode, resolutionPreset, rotation, margins, aspectCompensation
+        case mirrorFPS, carPlayFPS, bitrateMbps
+        case mapStyle, mapTheme
+        case headingUp, showBottomDock, voiceGuidanceEnabled, mapZoom
+        case manualHostIP, manualHostPort, manualPackageName
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        scaleMode = (try? c.decode(StreamScaleMode.self, forKey: .scaleMode)) ?? .stretch
+        resolutionPreset = (try? c.decode(ResolutionPreset.self, forKey: .resolutionPreset)) ?? .auto
+        rotation = (try? c.decode(StreamRotation.self, forKey: .rotation)) ?? .deg0
+        margins = (try? c.decode(EdgeMargins.self, forKey: .margins)) ?? EdgeMargins()
+        aspectCompensation = (try? c.decode(Double.self, forKey: .aspectCompensation)) ?? 1.0
+        mirrorFPS = (try? c.decode(Int.self, forKey: .mirrorFPS)) ?? 24
+        carPlayFPS = (try? c.decode(Int.self, forKey: .carPlayFPS)) ?? 15
+        bitrateMbps = (try? c.decode(Double.self, forKey: .bitrateMbps)) ?? 2.0
+
+        if let style = try? c.decode(CarPlayMapStyle.self, forKey: .mapStyle) {
+            mapStyle = style
+        } else if let legacy = try? c.decode(CarPlayMapStyle.self, forKey: .mapTheme) {
+            mapStyle = legacy
+        } else {
+            mapStyle = .streetDark
+        }
+
+        headingUp = (try? c.decode(Bool.self, forKey: .headingUp)) ?? true
+        showBottomDock = (try? c.decode(Bool.self, forKey: .showBottomDock)) ?? true
+        voiceGuidanceEnabled = (try? c.decode(Bool.self, forKey: .voiceGuidanceEnabled)) ?? true
+        mapZoom = (try? c.decode(Int.self, forKey: .mapZoom)) ?? 15
+        manualHostIP = (try? c.decode(String.self, forKey: .manualHostIP)) ?? ""
+        manualHostPort = (try? c.decode(String.self, forKey: .manualHostPort)) ?? ""
+        manualPackageName = (try? c.decode(String.self, forKey: .manualPackageName)) ?? ""
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(scaleMode, forKey: .scaleMode)
+        try c.encode(resolutionPreset, forKey: .resolutionPreset)
+        try c.encode(rotation, forKey: .rotation)
+        try c.encode(margins, forKey: .margins)
+        try c.encode(aspectCompensation, forKey: .aspectCompensation)
+        try c.encode(mirrorFPS, forKey: .mirrorFPS)
+        try c.encode(carPlayFPS, forKey: .carPlayFPS)
+        try c.encode(bitrateMbps, forKey: .bitrateMbps)
+        try c.encode(mapStyle, forKey: .mapStyle)
+        try c.encode(headingUp, forKey: .headingUp)
+        try c.encode(showBottomDock, forKey: .showBottomDock)
+        try c.encode(voiceGuidanceEnabled, forKey: .voiceGuidanceEnabled)
+        try c.encode(mapZoom, forKey: .mapZoom)
+        try c.encode(manualHostIP, forKey: .manualHostIP)
+        try c.encode(manualHostPort, forKey: .manualHostPort)
+        try c.encode(manualPackageName, forKey: .manualPackageName)
+    }
 
     /// Calcula las dimensiones pares/múltiplo de 16 efectivas para el codificador.
     public func effectiveCanvasSize(negotiatedWidth: Int, negotiatedHeight: Int) -> (width: Int, height: Int) {

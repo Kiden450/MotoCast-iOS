@@ -1,10 +1,28 @@
 import SwiftUI
 import CoreLocation
+import UniformTypeIdentifiers
+
+private struct QuickNavApp: Identifiable {
+    let id: String
+    let name: String
+    let scheme: String
+    let icon: String
+}
+
+private let quickNavApps: [QuickNavApp] = [
+    QuickNavApp(id: "gmaps", name: "Google Maps", scheme: "comgooglemaps://", icon: "map"),
+    QuickNavApp(id: "waze", name: "Waze", scheme: "waze://", icon: "location.north.circle"),
+    QuickNavApp(id: "amaps", name: "Apple Maps", scheme: "maps://", icon: "map.circle"),
+    QuickNavApp(id: "osmand", name: "OsmAnd", scheme: "osmandmaps://", icon: "signpost.right"),
+    QuickNavApp(id: "dmd2", name: "DMD2", scheme: "dmd2://", icon: "mountain.2"),
+    QuickNavApp(id: "wikiloc", name: "Wikiloc", scheme: "wikiloc://", icon: "point.topleft.down.curvedto.point.bottomright.up")
+]
 
 struct HomeView: View {
     @EnvironmentObject private var store: MotoCastStore
     @State private var showManualConnect = false
     @State private var showExtensionAlert = false
+    @State private var showGPXImporter = false
 
     private var detectedExtensionID: String? {
         BroadcastExtensionDetector.findBroadcastExtensionBundleID()
@@ -32,7 +50,26 @@ struct HomeView: View {
             } message: {
                 Text("AltStore ha omitido la extensión de compartir pantalla al instalar la app.\n\nReinstala MotoCast-iOS.ipa en AltStore Classic y cuando pregunte, pulsa «Keep App Extensions / Mantener extensiones».")
             }
+            .fileImporter(
+                isPresented: $showGPXImporter,
+                allowedContentTypes: gpxContentTypes,
+                allowsMultipleSelection: false
+            ) { result in
+                if case .success(let urls) = result, let url = urls.first {
+                    if store.navigation.importGPX(from: url) && !store.carPlay.isRunning {
+                        store.toggleCarPlay()
+                    }
+                }
+            }
         }
+    }
+
+    private var gpxContentTypes: [UTType] {
+        var types: [UTType] = [.xml, .data]
+        if let gpx = UTType(filenameExtension: "gpx") {
+            types.insert(gpx, at: 0)
+        }
+        return types
     }
 
     // MARK: - Connection Card
@@ -190,7 +227,7 @@ struct HomeView: View {
                     Text("Modo 1 · Compartir pantalla")
                         .font(.headline)
                         .foregroundStyle(.white)
-                    Text("Proyecta todo tu iPhone estirado a pantalla completa, sin barras ni datos extra.")
+                    Text("Usa Waze, Google Maps, OsmAnd, DMD2… estirados a pantalla completa.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -204,6 +241,7 @@ struct HomeView: View {
                 Text(store.loopback.broadcastStatus)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
                 Spacer()
                 Text(store.config.scaleMode.shortName)
                     .font(.caption2.weight(.bold))
@@ -231,10 +269,6 @@ struct HomeView: View {
                         .frame(maxWidth: .infinity, maxHeight: 52)
                 }
                 .frame(height: 52)
-
-                Text("Solo aparecerá MotoCast en el selector (como Carbit Ride).")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
             } else {
                 Button {
                     showExtensionAlert = true
@@ -249,6 +283,34 @@ struct HomeView: View {
                     .background(Color.orange.opacity(0.2))
                     .foregroundStyle(.orange)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
+                }
+            }
+
+            // Accesos rápidos a apps de navegación (para saltar en 1 toque tras compartir pantalla)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Abrir app de navegación:")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(quickNavApps) { app in
+                            Button {
+                                openExternalNavApp(app)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: app.icon)
+                                        .font(.caption)
+                                    Text(app.name)
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(Color.white.opacity(0.08))
+                                .foregroundStyle(.white)
+                                .clipShape(Capsule())
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -270,14 +332,21 @@ struct HomeView: View {
                     Text("Modo 2 · CarPlay (pantalla apagada)")
                         .font(.headline)
                         .foregroundStyle(.white)
-                    Text("Mapa completo + rutas + música, SIN velocímetro ni RPM. Sigue funcionando con el iPhone bloqueado.")
+                    Text("Mapa propio gratuito (ESRI/OSM/Trail) + rutas + GPX + música, SIN velocímetro.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                Text(store.config.mapStyle.shortName)
+                    .font(.caption2.weight(.bold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.emeraldAccent.opacity(0.18))
+                    .foregroundStyle(Color.emeraldAccent)
+                    .clipShape(Capsule())
             }
 
-            // Buscador de destino
+            // Buscador de destino + botón importar GPX
             HStack(spacing: 8) {
                 TextField(
                     "Buscar destino...",
@@ -286,11 +355,12 @@ struct HomeView: View {
                         set: { store.navigation.searchQuery = $0 }
                     )
                 )
-                    .textFieldStyle(.roundedBorder)
-                    .submitLabel(.search)
-                    .onSubmit {
-                        store.navigation.search(query: store.navigation.searchQuery, near: store.keepAlive.lastLocation)
-                    }
+                .textFieldStyle(.roundedBorder)
+                .submitLabel(.search)
+                .onSubmit {
+                    store.navigation.search(query: store.navigation.searchQuery, near: store.keepAlive.lastLocation)
+                }
+
                 Button {
                     store.navigation.search(query: store.navigation.searchQuery, near: store.keepAlive.lastLocation)
                 } label: {
@@ -300,6 +370,24 @@ struct HomeView: View {
                         .foregroundStyle(.white)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
+
+                Button {
+                    showGPXImporter = true
+                } label: {
+                    Text("GPX")
+                        .font(.caption.weight(.bold))
+                        .frame(height: 36)
+                        .padding(.horizontal, 10)
+                        .background(Color.emeraldAccent.opacity(0.2))
+                        .foregroundStyle(Color.emeraldAccent)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+            }
+
+            if !store.navigation.lastStatus.isEmpty {
+                Text(store.navigation.lastStatus)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
 
             if !store.navigation.searchResults.isEmpty {
@@ -432,6 +520,15 @@ struct HomeView: View {
         .background(Color.cardDark)
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.cardBorder, lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 18))
+    }
+
+    private func openExternalNavApp(_ app: QuickNavApp) {
+        guard let url = URL(string: app.scheme) else { return }
+        if UIApplication.shared.canOpenURL(url) {
+            UIApplication.shared.open(url)
+        } else {
+            store.daemon.appendLog("App de navegación no instalada: \(app.name) (\(app.scheme))")
+        }
     }
 
     private var statusPill: some View {

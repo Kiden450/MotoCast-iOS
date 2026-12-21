@@ -1,12 +1,14 @@
 import Foundation
+import Darwin
 
-/// Protocolo binario ligero sobre TCP loopback (127.0.0.1:59420) entre
+/// Protocolo binario ligero sobre TCP loopback (`127.0.0.1:59420`) entre
 /// MotoCastBroadcast (extensión ReplayKit) y la app principal MotoCast.
 ///
 /// Formato de trama:
 /// [1 byte: tipo de mensaje][4 bytes BE: longitud de payload][payload bytes]
 ///
-/// Sin App Groups necesarios: funciona siempre en AltStore Classic / SideStore.
+/// Usa sockets BSD POSIX directos para evitar los bloqueos de `Network.framework`
+/// en redes Wi-Fi de moto sin acceso a internet.
 public enum LoopbackProtocol {
     public static let host: String = "127.0.0.1"
     public static let port: UInt16 = 59420
@@ -47,6 +49,96 @@ public enum LoopbackProtocol {
     }
 }
 
+/// Utilidades POSIX BSD socket compartidas entre app principal y extensión ReplayKit.
+public enum POSIXLoopbackSocket {
+    public static func makeSockAddr(host: String = LoopbackProtocol.host, port: UInt16 = LoopbackProtocol.port) -> sockaddr_in {
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr = in_addr(s_addr: inet_addr(host))
+        return addr
+    }
+
+    public static func configureCommonOptions(fd: Int32) {
+        var yes: Int32 = 1
+        let size = socklen_t(MemoryLayout<Int32>.size)
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, size)
+        _ = Darwin.setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, size)
+
+        var sndBuf: Int32 = 256 * 1024
+        var rcvBuf: Int32 = 256 * 1024
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndBuf, size)
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvBuf, size)
+    }
+
+    public static func createListener(port: UInt16 = LoopbackProtocol.port) -> Int32 {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return -1 }
+
+        var yes: Int32 = 1
+        let size = socklen_t(MemoryLayout<Int32>.size)
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, size)
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &yes, size)
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, size)
+
+        var addr = makeSockAddr(port: port)
+        let bindRes = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.bind(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindRes == 0 else {
+            Darwin.close(fd)
+            return -1
+        }
+        guard Darwin.listen(fd, 4) == 0 else {
+            Darwin.close(fd)
+            return -1
+        }
+        return fd
+    }
+
+    public static func connectClient(port: UInt16 = LoopbackProtocol.port) -> Int32 {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return -1 }
+
+        configureCommonOptions(fd: fd)
+
+        var addr = makeSockAddr(port: port)
+        let res = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.connect(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard res == 0 else {
+            Darwin.close(fd)
+            return -1
+        }
+        return fd
+    }
+
+    public static func sendAll(fd: Int32, data: Data) -> Bool {
+        guard fd >= 0, !data.isEmpty else { return false }
+        return data.withUnsafeBytes { rawBuffer -> Bool in
+            guard let base = rawBuffer.baseAddress else { return false }
+            var totalSent = 0
+            let totalBytes = rawBuffer.count
+            while totalSent < totalBytes {
+                let sent = Darwin.send(fd, base.advanced(by: totalSent), totalBytes - totalSent, 0)
+                if sent <= 0 {
+                    if sent < 0 && errno == EINTR {
+                        continue
+                    }
+                    return false
+                }
+                totalSent += sent
+            }
+            return true
+        }
+    }
+}
+
 /// Acumulador de bytes para decodificar tramas TCP fragmentadas o concatenadas.
 public final class LoopbackFrameDecoder {
     private var buffer = Data()
@@ -66,7 +158,6 @@ public final class LoopbackFrameDecoder {
             let b3 = UInt32(buffer[start + 4])
             let payloadLen = Int(b0 | b1 | b2 | b3)
 
-            // Protección ante corrupción de longitud (> 8 MB)
             if payloadLen < 0 || payloadLen > 8 * 1024 * 1024 {
                 buffer.removeAll(keepingCapacity: true)
                 break

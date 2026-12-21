@@ -38,7 +38,8 @@ public struct ActiveRouteSnapshot {
     public let remainingDurationSeconds: Double
 }
 
-/// Búsqueda de direcciones (Photon / OpenStreetMap), cálculo de rutas (OSRM)
+/// Búsqueda de direcciones (Photon / OpenStreetMap), cálculo de rutas (OSRM),
+/// importación de rutas `.gpx` (OsmAnd, DMD2, Wikiloc, Kurviger, Calimoto...)
 /// y guía por voz en español (`AVSpeechSynthesizer`) compatible con pantalla apagada.
 public final class NavigationManager: ObservableObject {
     @Published public var searchQuery: String = ""
@@ -61,7 +62,7 @@ public final class NavigationManager: ObservableObject {
     private let session: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 10
-        cfg.httpAdditionalHeaders = ["User-Agent": "MotoCast-iOS/0.1"]
+        cfg.httpAdditionalHeaders = ["User-Agent": "MotoCast-iOS/0.2 (+https://github.com/Kiden450/MotoCast-iOS)"]
         return URLSession(configuration: cfg)
     }()
 
@@ -80,6 +81,69 @@ public final class NavigationManager: ObservableObject {
             remainingDistanceMeters: remainingDistance,
             remainingDurationSeconds: remainingDuration
         )
+    }
+
+    /// Importa un track/ruta `.gpx` exportado desde OsmAnd, DMD2, Wikiloc, Kurviger o Calimoto.
+    public func importGPX(from url: URL) -> Bool {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        guard let data = try? Data(contentsOf: url) else {
+            DispatchQueue.main.async { self.lastStatus = "No se pudo leer el archivo GPX" }
+            onLog?("[GPX] Error leyendo \(url.lastPathComponent)")
+            return false
+        }
+
+        let parserDelegate = GPXParserDelegate()
+        let parser = XMLParser(data: data)
+        parser.delegate = parserDelegate
+        parser.parse()
+
+        var coords = parserDelegate.coordinates
+        guard coords.count >= 2 else {
+            DispatchQueue.main.async { self.lastStatus = "El archivo GPX no contiene puntos de ruta" }
+            onLog?("[GPX] Sin puntos válidos en \(url.lastPathComponent)")
+            return false
+        }
+
+        // Diezmar suavemente tracks enormes (>1500 puntos) para mantener alto FPS en CPU
+        if coords.count > 1500 {
+            let strideVal = max(2, coords.count / 1200)
+            var reduced: [CLLocationCoordinate2D] = []
+            for (idx, pt) in coords.enumerated() where idx == 0 || idx == coords.count - 1 || idx % strideVal == 0 {
+                reduced.append(pt)
+            }
+            coords = reduced
+        }
+
+        var totalDist = 0.0
+        for i in 1..<coords.count {
+            let a = CLLocation(latitude: coords[i - 1].latitude, longitude: coords[i - 1].longitude)
+            let b = CLLocation(latitude: coords[i].latitude, longitude: coords[i].longitude)
+            totalDist += a.distance(from: b)
+        }
+
+        let name = parserDelegate.trackName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName = name.isEmpty ? url.deletingPathExtension().lastPathComponent : name
+
+        DispatchQueue.main.async {
+            self.destinationName = displayName
+            self.routeCoordinates = coords
+            self.steps = []
+            self.currentStepIndex = 0
+            self.distanceToNextTurn = 0
+            self.remainingDistance = totalDist
+            self.remainingDuration = totalDist / 16.6 // ~60 km/h estimado
+            self.lastAnnouncedKey = ""
+            self.lastStatus = "GPX cargado: \(displayName) (\(coords.count) pts)"
+            self.speak("Ruta GPX cargada: \(displayName)")
+        }
+        onLog?("[GPX] Ruta cargada: \(displayName) (\(coords.count) pts, \(String(format: "%.1f", totalDist / 1000.0)) km)")
+        return true
     }
 
     public func search(query: String, near location: CLLocation?) {
@@ -239,7 +303,34 @@ public final class NavigationManager: ObservableObject {
     }
 
     public func updateProgress(with location: CLLocation) {
-        guard !steps.isEmpty else { return }
+        if steps.isEmpty {
+            // Para rutas GPX: calcular distancia restante aproximada desde el punto más cercano
+            guard routeCoordinates.count >= 2 else { return }
+            var bestIdx = 0
+            var bestDist = Double.greatestFiniteMagnitude
+            let step = max(1, routeCoordinates.count / 120)
+            var i = 0
+            while i < routeCoordinates.count {
+                let d = location.distance(from: CLLocation(latitude: routeCoordinates[i].latitude, longitude: routeCoordinates[i].longitude))
+                if d < bestDist {
+                    bestDist = d
+                    bestIdx = i
+                }
+                i += step
+            }
+            var rem = 0.0
+            if bestIdx < routeCoordinates.count - 1 {
+                for j in (bestIdx + 1)..<routeCoordinates.count {
+                    let a = CLLocation(latitude: routeCoordinates[j - 1].latitude, longitude: routeCoordinates[j - 1].longitude)
+                    let b = CLLocation(latitude: routeCoordinates[j].latitude, longitude: routeCoordinates[j].longitude)
+                    rem += a.distance(from: b)
+                }
+            }
+            DispatchQueue.main.async {
+                self.remainingDistance = rem
+            }
+            return
+        }
 
         var idx = currentStepIndex
         while idx < steps.count - 1 {
@@ -260,7 +351,7 @@ public final class NavigationManager: ObservableObject {
         if idx < steps.count {
             for s in steps[idx...] {
                 remDist += s.distanceMeters
-                remDur += s.distanceMeters / 13.8 // ~50 km/h medio urbano/carretera
+                remDur += s.distanceMeters / 13.8
             }
         }
 
@@ -315,6 +406,41 @@ public final class NavigationManager: ObservableObject {
         case "sharp right": return "Giro cerrado a la derecha\(onStreet)"
         case "uturn": return "Da la vuelta\(onStreet)"
         default: return "Continúa recto\(onStreet)"
+        }
+    }
+}
+
+private final class GPXParserDelegate: NSObject, XMLParserDelegate {
+    var coordinates: [CLLocationCoordinate2D] = []
+    var trackName: String = ""
+    private var insideName = false
+
+    func parser(
+        _ parser: XMLParser,
+        didStartElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?,
+        attributes attributeDict: [String: String] = [:]
+    ) {
+        let lower = elementName.lowercased()
+        if (lower == "trkpt" || lower == "rtept"),
+           let latStr = attributeDict["lat"], let lonStr = attributeDict["lon"],
+           let lat = Double(latStr), let lon = Double(lonStr) {
+            coordinates.append(CLLocationCoordinate2D(latitude: lat, longitude: lon))
+        } else if lower == "name" && trackName.isEmpty {
+            insideName = true
+        }
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        if insideName {
+            trackName += string
+        }
+    }
+
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        if elementName.lowercased() == "name" {
+            insideName = false
         }
     }
 }

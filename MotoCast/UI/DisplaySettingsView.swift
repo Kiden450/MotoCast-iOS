@@ -56,9 +56,9 @@ struct DisplaySettingsView: View {
                 }
 
                 Section("Opciones de modo CarPlay") {
-                    Picker("Tema del mapa", selection: $store.config.mapTheme) {
-                        ForEach(CarPlayMapTheme.allCases) { theme in
-                            Text(theme.displayName).tag(theme)
+                    Picker("Estilo del mapa (gratis, sin API key)", selection: $store.config.mapStyle) {
+                        ForEach(CarPlayMapStyle.allCases) { style in
+                            Text(style.displayName).tag(style)
                         }
                     }
                     Toggle("Mapa orientado a la marcha", isOn: $store.config.headingUp)

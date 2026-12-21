@@ -104,21 +104,38 @@ public final class BackgroundKeepAlive: NSObject, ObservableObject, CLLocationMa
     public func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let loc = locations.last else { return }
         lastLocation = loc
-        if loc.course >= 0 && loc.speed > 1.0 {
-            currentHeading = loc.course
+        // Solo actualizar rumbo con el GPS cuando la moto realmente está en movimiento (>1.5 m/s)
+        // para evitar giros bruscos del mapa al estar parado.
+        if loc.course >= 0 && loc.speed > 1.5 {
+            currentHeading = smoothHeading(from: currentHeading, to: loc.course, alpha: 0.25)
         }
         onLocationUpdate?(loc)
     }
 
     public func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
+        // Ignorar brújula ruidosa en parado: mantener el rumbo estable o norte arriba hasta avanzar
+        guard let loc = lastLocation, loc.speed > 1.5 else {
+            return
+        }
+        // Si ya tenemos course GPS fiable en marcha, priorizar GPS sobre magnetómetro
+        if loc.course >= 0 {
+            return
+        }
         let heading = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
         if heading >= 0 {
-            // Solo usar brújula cuando la moto está parada o muy lenta
-            if let loc = lastLocation, loc.speed > 2.5, loc.course >= 0 {
-                return
-            }
-            currentHeading = heading
+            currentHeading = smoothHeading(from: currentHeading, to: heading, alpha: 0.15)
         }
+    }
+
+    private func smoothHeading(from old: Double?, to target: Double, alpha: Double) -> Double {
+        guard let old = old else { return target }
+        var delta = target - old
+        while delta > 180 { delta -= 360 }
+        while delta < -180 { delta += 360 }
+        var next = old + delta * alpha
+        while next < 0 { next += 360 }
+        while next >= 360 { next -= 360 }
+        return next
     }
 
     /// Genera un archivo WAV PCM mono 16-bit silencioso válido en memoria.

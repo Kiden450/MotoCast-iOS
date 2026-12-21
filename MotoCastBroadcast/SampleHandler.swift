@@ -1,26 +1,38 @@
 import ReplayKit
-import Network
+import Darwin
 import VideoToolbox
 import CoreImage
 import CoreVideo
 import CoreMedia
 
-/// Extensión ReplayKit ligera (<25 MB RAM) que captura la pantalla completa del iPhone,
-/// la escala (por defecto estirada para llenar el TFT sin franjas negras), la codifica
-/// en H.264 Annex-B con VideoToolbox y la envía a la app principal por `127.0.0.1:59420`.
+/// Extensión ReplayKit ligera (<25 MB RAM) que usa sockets BSD POSIX directos
+/// (`127.0.0.1:59420`) para conectar de forma fiable con MotoCast incluso en redes
+/// Wi-Fi de moto sin internet.
+///
+/// Incluye:
+/// - Control de backpressure (`isEncoding`) para no saturar el pool de memoria.
+/// - Refresco automático cada 250 ms del último frame cuando la pantalla está quieta.
+/// - Telemetría de estado detallada hacia Diagnóstico.
 final class SampleHandler: RPBroadcastSampleHandler {
     private let networkQueue = DispatchQueue(label: "com.kiden450.motocast.broadcast.net", qos: .userInteractive)
     private let encoderQueue = DispatchQueue(label: "com.kiden450.motocast.broadcast.enc", qos: .userInteractive)
 
-    private var connection: NWConnection?
+    private let stateLock = NSLock()
+    private let sendLock = NSLock()
+    private var socketFD: Int32 = -1
+    private var isActive = false
+    private var isConnecting = false
+    private var isEncoding = false
+
     private let decoder = LoopbackFrameDecoder()
     private let encoder = HardwareH264Encoder()
     private var transferSession: VTPixelTransferSession?
     private var pixelBufferPool: CVPixelBufferPool?
     private var poolWidth = 0
     private var poolHeight = 0
+    private var latestScaledBuffer: CVPixelBuffer?
+    private var repeatTimer: DispatchSourceTimer?
 
-    // CIContext reutilizable solo si hay rotación o márgenes activos
     private lazy var ciContext = CIContext(options: [.useSoftwareRenderer: false, .cacheIntermediates: false])
 
     private var config = MirrorHandshakeConfig(
@@ -32,21 +44,48 @@ final class SampleHandler: RPBroadcastSampleHandler {
         rotation: .deg0,
         margins: EdgeMargins()
     )
-    private let configLock = NSLock()
-    private var isConnected = false
+
     private var lastFrameTimestamp: CFTimeInterval = 0
+    private var rawFramesSeen = 0
+    private var encodedFramesSent = 0
+    private var lastSentTime: CFTimeInterval = 0
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
-        VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &transferSession)
+        stateLock.lock()
+        isActive = true
+        rawFramesSeen = 0
+        encodedFramesSent = 0
+        lastSentTime = 0
+        stateLock.unlock()
 
-        encoder.onEncodedFrame = { [weak self] annexB, _ in
+        let tsStatus = VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &transferSession)
+
+        encoder.onEncodedFrame = { [weak self] annexB, isKey in
             guard let self = self else { return }
             let packet = LoopbackProtocol.encode(type: .videoFrame, payload: annexB)
-            self.sendPacket(packet)
+            let ok = self.sendPacket(packet)
+            if ok {
+                self.stateLock.lock()
+                self.encodedFramesSent += 1
+                let count = self.encodedFramesSent
+                self.lastSentTime = CFAbsoluteTimeGetCurrent()
+                self.stateLock.unlock()
+                if count == 1 {
+                    self.sendStatus("Frame H.264 #1 enviado (\(annexB.count) B, IDR=\(isKey))")
+                }
+            }
+        }
+        encoder.onInvalidated = { [weak self] status in
+            self?.sendStatus("VideoToolbox invalidado: status=\(status)")
         }
 
-        connectToMainApp()
         applyConfig(config)
+        connectLoop()
+        startRepeatTimer()
+
+        if tsStatus != noErr {
+            sendStatus("Aviso VTPixelTransferSessionCreate=\(tsStatus)")
+        }
     }
 
     override func broadcastPaused() {
@@ -59,15 +98,27 @@ final class SampleHandler: RPBroadcastSampleHandler {
     }
 
     override func broadcastFinished() {
+        stateLock.lock()
+        isActive = false
+        let fd = socketFD
+        socketFD = -1
+        latestScaledBuffer = nil
+        stateLock.unlock()
+
+        repeatTimer?.cancel()
+        repeatTimer = nil
+
         encoder.invalidate()
         if let ts = transferSession {
             VTPixelTransferSessionInvalidate(ts)
             transferSession = nil
         }
         pixelBufferPool = nil
-        connection?.cancel()
-        connection = nil
-        isConnected = false
+
+        if fd >= 0 {
+            Darwin.shutdown(fd, SHUT_RDWR)
+            Darwin.close(fd)
+        }
     }
 
     override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
@@ -76,24 +127,100 @@ final class SampleHandler: RPBroadcastSampleHandler {
             return
         }
 
-        configLock.lock()
+        stateLock.lock()
+        guard isActive else {
+            stateLock.unlock()
+            return
+        }
         let activeConfig = config
-        configLock.unlock()
+        rawFramesSeen += 1
+        let seen = rawFramesSeen
+        let busy = isEncoding
+        if busy {
+            stateLock.unlock()
+            return
+        }
+        isEncoding = true
+        stateLock.unlock()
 
-        // Limitador de FPS para no saturar el decodificador de la moto ni la RAM
         let now = CFAbsoluteTimeGetCurrent()
         let minInterval = 1.0 / Double(max(8, min(30, activeConfig.fps)))
-        if now - lastFrameTimestamp < minInterval * 0.85 {
+        if seen > 1 && now - lastFrameTimestamp < minInterval * 0.85 {
+            stateLock.lock()
+            isEncoding = false
+            stateLock.unlock()
             return
         }
         lastFrameTimestamp = now
 
+        if seen == 1 {
+            let srcW = CVPixelBufferGetWidth(srcBuffer)
+            let srcH = CVPixelBufferGetHeight(srcBuffer)
+            sendStatus("Primer frame ReplayKit (\(srcW)x\(srcH))")
+        }
+
         encoderQueue.async { [weak self] in
             guard let self = self else { return }
-            guard let scaled = self.scalePixelBuffer(srcBuffer, config: activeConfig) else { return }
-            let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-            self.encoder.encode(pixelBuffer: scaled, presentationTime: pts)
+            defer {
+                self.stateLock.lock()
+                self.isEncoding = false
+                self.stateLock.unlock()
+            }
+
+            if !self.encoder.isConfigured {
+                let ok = self.encoder.configure(
+                    width: activeConfig.width,
+                    height: activeConfig.height,
+                    fps: activeConfig.fps,
+                    bitrateBps: activeConfig.bitrateBps
+                )
+                if !ok {
+                    self.sendStatus("Error configurando VideoToolbox \(activeConfig.width)x\(activeConfig.height)")
+                    return
+                }
+            }
+
+            guard let scaled = self.scalePixelBuffer(srcBuffer, config: activeConfig) else {
+                self.sendStatus("Error escalando frame")
+                return
+            }
+
+            self.stateLock.lock()
+            self.latestScaledBuffer = scaled
+            self.stateLock.unlock()
+
+            // presentationTime: nil usa PTS monótono idéntico al modo CarPlay (compatible con QJMotor)
+            let status = self.encoder.encode(pixelBuffer: scaled, presentationTime: nil)
+            if status != noErr {
+                self.sendStatus("Error encode VideoToolbox: status=\(status)")
+            }
         }
+    }
+
+    // MARK: - Static Screen Refresh Timer
+
+    private func startRepeatTimer() {
+        repeatTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: encoderQueue)
+        timer.schedule(deadline: .now() + 0.35, repeating: 0.25, leeway: .milliseconds(25))
+        timer.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            self.stateLock.lock()
+            let active = self.isActive
+            let connected = (self.socketFD >= 0)
+            let busy = self.isEncoding
+            let sinceLast = CFAbsoluteTimeGetCurrent() - self.lastSentTime
+            let cached = self.latestScaledBuffer
+            self.stateLock.unlock()
+
+            guard active, connected, !busy, sinceLast >= 0.22, let pb = cached else { return }
+            let status = self.encoder.encode(pixelBuffer: pb, presentationTime: nil)
+            if status != noErr && status != kVTInvalidSessionErr {
+                self.sendStatus("Aviso refresh estático: status=\(status)")
+            }
+        }
+        repeatTimer = timer
+        timer.resume()
     }
 
     // MARK: - Scaling & Margins
@@ -103,7 +230,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         let outH = max(64, config.height & ~0x0F)
         guard let dest = dequeuePixelBuffer(width: outW, height: outH) else { return nil }
 
-        // Ruta ultrarrápida con VTPixelTransferSession cuando no hay rotación ni márgenes
+        // Ruta ultrarrápida cuando no hay rotación ni márgenes
         if config.rotation == .deg0 && config.margins.isZero, let ts = transferSession {
             let modeValue: CFString
             switch config.scaleMode {
@@ -121,7 +248,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
             }
         }
 
-        // Ruta con CoreImage (soporta rotación, márgenes y los 3 modos exactos)
+        // Ruta CoreImage (rotación, márgenes y los 3 modos exactos)
         let srcImage = CIImage(cvPixelBuffer: source)
         let srcExtent = srcImage.extent
         let mL = CGFloat(max(0, min(outW / 3, config.margins.left)))
@@ -202,68 +329,85 @@ final class SampleHandler: RPBroadcastSampleHandler {
         return pb
     }
 
-    // MARK: - Loopback TCP Client
+    // MARK: - POSIX Loopback TCP Client
 
-    private func connectToMainApp() {
-        guard let port = NWEndpoint.Port(rawValue: LoopbackProtocol.port) else { return }
-        let conn = NWConnection(host: NWEndpoint.Host(LoopbackProtocol.host), port: port, using: .tcp)
-        self.connection = conn
+    private func connectLoop() {
+        stateLock.lock()
+        if isConnecting || !isActive {
+            stateLock.unlock()
+            return
+        }
+        isConnecting = true
+        stateLock.unlock()
 
-        conn.stateUpdateHandler = { [weak self] state in
+        networkQueue.async { [weak self] in
             guard let self = self else { return }
-            switch state {
-            case .ready:
-                self.isConnected = true
-                self.sendStatus("Compartiendo pantalla en vivo")
-                self.encoder.requestKeyframe()
-                self.receiveNext(on: conn)
-            case .failed, .cancelled:
-                self.isConnected = false
-                self.reconnectLater()
-            default:
-                break
+            defer {
+                self.stateLock.lock()
+                self.isConnecting = false
+                self.stateLock.unlock()
             }
-        }
-        conn.start(queue: networkQueue)
-    }
 
-    private func reconnectLater() {
-        networkQueue.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            guard let self = self, !self.isConnected, self.transferSession != nil else { return }
-            self.connectToMainApp()
-        }
-    }
+            while true {
+                self.stateLock.lock()
+                let active = self.isActive
+                self.stateLock.unlock()
+                guard active else { return }
 
-    private func receiveNext(on conn: NWConnection) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, isComplete, error in
-            guard let self = self else { return }
-            if let data = data, !data.isEmpty {
-                for (type, payload) in self.decoder.append(data) {
-                    switch type {
-                    case .config:
-                        if let decoded = try? JSONDecoder().decode(MirrorHandshakeConfig.self, from: payload) {
-                            self.applyConfig(decoded)
-                        }
-                    case .requestKeyframe:
-                        self.encoder.requestKeyframe()
-                    default:
-                        break
-                    }
+                let fd = POSIXLoopbackSocket.connectClient(port: LoopbackProtocol.port)
+                if fd >= 0 {
+                    self.stateLock.lock()
+                    self.socketFD = fd
+                    self.stateLock.unlock()
+                    self.decoder.reset()
+                    self.encoder.requestKeyframe()
+                    self.sendStatus("Extensión iniciada y conectada por POSIX TCP")
+                    self.receiveLoop(fd: fd)
+                } else {
+                    Thread.sleep(forTimeInterval: 0.5)
                 }
             }
-            if isComplete || error != nil {
-                self.isConnected = false
-                self.reconnectLater()
-                return
-            }
-            self.receiveNext(on: conn)
         }
+    }
+
+    private func receiveLoop(fd: Int32) {
+        var recvBuf = [UInt8](repeating: 0, count: 16 * 1024)
+        while true {
+            let n = recvBuf.withUnsafeMutableBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return -1 }
+                return Darwin.recv(fd, base, raw.count, 0)
+            }
+            if n <= 0 {
+                if n < 0 && errno == EINTR { continue }
+                break
+            }
+            let chunk = Data(bytes: recvBuf, count: n)
+            for (type, payload) in decoder.append(chunk) {
+                switch type {
+                case .config:
+                    if let decoded = try? JSONDecoder().decode(MirrorHandshakeConfig.self, from: payload) {
+                        applyConfig(decoded)
+                        sendStatus("Config aplicada \(decoded.width)x\(decoded.height) \(decoded.scaleMode.rawValue)")
+                    }
+                case .requestKeyframe:
+                    encoder.requestKeyframe()
+                default:
+                    break
+                }
+            }
+        }
+
+        Darwin.close(fd)
+        stateLock.lock()
+        if socketFD == fd { socketFD = -1 }
+        stateLock.unlock()
+        Thread.sleep(forTimeInterval: 0.4)
     }
 
     private func applyConfig(_ newConfig: MirrorHandshakeConfig) {
-        configLock.lock()
+        stateLock.lock()
         config = newConfig
-        configLock.unlock()
+        stateLock.unlock()
 
         encoderQueue.async { [weak self] in
             guard let self = self else { return }
@@ -277,12 +421,20 @@ final class SampleHandler: RPBroadcastSampleHandler {
         }
     }
 
-    private func sendPacket(_ packet: Data) {
-        guard isConnected, let conn = connection else { return }
-        conn.send(content: packet, completion: .contentProcessed { _ in })
+    @discardableResult
+    private func sendPacket(_ packet: Data) -> Bool {
+        stateLock.lock()
+        let fd = socketFD
+        stateLock.unlock()
+        guard fd >= 0 else { return false }
+
+        sendLock.lock()
+        let ok = POSIXLoopbackSocket.sendAll(fd: fd, data: packet)
+        sendLock.unlock()
+        return ok
     }
 
     private func sendStatus(_ message: String) {
-        sendPacket(LoopbackProtocol.encodeStatus(message))
+        _ = sendPacket(LoopbackProtocol.encodeStatus(message))
     }
 }

@@ -15,7 +15,7 @@ public final class CarPlayRenderer {
     private var poolWidth = 0
     private var poolHeight = 0
 
-    // Coordenada por defecto (Málaga/Cártama) hasta recibir primer fix GPS
+    // Coordenada por defecto (Cártama, Málaga) hasta recibir primer fix GPS
     private static let defaultCoord = CLLocationCoordinate2D(latitude: 36.7113, longitude: -4.6305)
     private let clockFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -63,8 +63,9 @@ public final class CarPlayRenderer {
         ctx.scaleBy(x: 1, y: -1)
 
         // Fondo sólido
-        let bgColor: CGColor = (config.mapTheme == .dark)
-            ? CGColor(red: 0.04, green: 0.06, blue: 0.09, alpha: 1.0)
+        let isDark = config.mapStyle.isDarkUI
+        let bgColor: CGColor = isDark
+            ? CGColor(red: 0.05, green: 0.08, blue: 0.13, alpha: 1.0)
             : CGColor(red: 0.92, green: 0.94, blue: 0.96, alpha: 1.0)
         ctx.setFillColor(bgColor)
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
@@ -114,18 +115,17 @@ public final class CarPlayRenderer {
             center: coord,
             headingDeg: activeHeading,
             zoom: max(12, min(18, config.mapZoom)),
-            theme: config.mapTheme,
+            style: config.mapStyle,
             route: route
         )
 
-        // 2. Banner superior de maniobra estilo Apple CarPlay (solo si hay ruta)
-        if let route = route, let step = route.currentStep {
-            drawCarPlayManeuverBanner(
-                in: ctx,
-                rect: canvasRect,
-                route: route,
-                step: step
-            )
+        // 2. Banner superior de maniobra / nombre de ruta GPX
+        if let route = route {
+            if let step = route.currentStep {
+                drawCarPlayManeuverBanner(in: ctx, rect: canvasRect, route: route, step: step)
+            } else {
+                drawGPXRouteBanner(in: ctx, rect: canvasRect, route: route, isDark: isDark)
+            }
         }
 
         // 3. Dock inferior compacto estilo Apple CarPlay (solo reloj + música, NUNCA velocidad ni RPM)
@@ -133,7 +133,7 @@ public final class CarPlayRenderer {
             drawCarPlayBottomDock(
                 in: ctx,
                 rect: canvasRect,
-                theme: config.mapTheme,
+                isDark: isDark,
                 nowPlaying: nowPlaying
             )
         }
@@ -148,12 +148,12 @@ public final class CarPlayRenderer {
         center: CLLocationCoordinate2D,
         headingDeg: Double,
         zoom: Int,
-        theme: CarPlayMapTheme,
+        style: CarPlayMapStyle,
         route: ActiveRouteSnapshot?
     ) {
         let tilePx = TileMapEngine.tileSize
         let centerTile = TileMapEngine.latLonToTile(lat: center.latitude, lon: center.longitude, zoom: zoom)
-        // Desplazar el centro del jugador un poco hacia abajo para ver más carretera por delante
+        // Desplazar la flecha un poco hacia abajo para ver más carretera por delante
         let anchor = CGPoint(x: rect.midX, y: rect.height * 0.62)
         let headingRad = CGFloat(headingDeg) * .pi / 180.0
 
@@ -176,9 +176,8 @@ public final class CarPlayRenderer {
                 let drawY = (CGFloat(dy) - fracY) * tilePx
                 let tileRect = CGRect(x: drawX, y: drawY, width: tilePx + 0.5, height: tilePx + 0.5)
 
-                if let uiImage = tileEngine.tile(z: zoom, x: tx, y: ty, theme: theme),
+                if let uiImage = tileEngine.tile(z: zoom, x: tx, y: ty, style: style),
                    let cgImage = uiImage.cgImage {
-                    // Corregir orientación interna de CGImage dentro del contexto volteado
                     ctx.saveGState()
                     ctx.translateBy(x: tileRect.minX, y: tileRect.maxY)
                     ctx.scaleBy(x: 1, y: -1)
@@ -188,7 +187,7 @@ public final class CarPlayRenderer {
             }
         }
 
-        // Polilínea de ruta estilo CarPlay (borde oscuro + línea esmeralda luminosa)
+        // Polilínea de ruta estilo CarPlay / GPX (borde oscuro + línea brillante)
         if let route = route, route.coordinates.count >= 2 {
             let path = CGMutablePath()
             for (index, pt) in route.coordinates.enumerated() {
@@ -206,7 +205,7 @@ public final class CarPlayRenderer {
             ctx.setLineJoin(.round)
 
             ctx.addPath(path)
-            ctx.setStrokeColor(CGColor(red: 0.02, green: 0.25, blue: 0.18, alpha: 0.85))
+            ctx.setStrokeColor(CGColor(red: 0.02, green: 0.25, blue: 0.18, alpha: 0.88))
             ctx.setLineWidth(12)
             ctx.strokePath()
 
@@ -218,16 +217,14 @@ public final class CarPlayRenderer {
 
         ctx.restoreGState()
 
-        // Flecha de posición (siempre nítida y apuntando arriba en heading-up)
-        drawNavigationChevron(in: ctx, at: anchor, rotationRad: headingDeg == 0 ? 0 : 0)
+        // Flecha de posición (siempre nítida y apuntando hacia delante)
+        drawNavigationChevron(in: ctx, at: anchor)
     }
 
-    private func drawNavigationChevron(in ctx: CGContext, at point: CGPoint, rotationRad: CGFloat) {
+    private func drawNavigationChevron(in ctx: CGContext, at point: CGPoint) {
         ctx.saveGState()
         ctx.translateBy(x: point.x, y: point.y)
-        ctx.rotate(by: rotationRad)
 
-        // Halo esmeralda suave
         ctx.setFillColor(CGColor(red: 0.06, green: 0.72, blue: 0.51, alpha: 0.28))
         ctx.fillEllipse(in: CGRect(x: -24, y: -24, width: 48, height: 48))
 
@@ -250,6 +247,46 @@ public final class CarPlayRenderer {
         ctx.restoreGState()
     }
 
+    private func drawGPXRouteBanner(in ctx: CGContext, rect: CGRect, route: ActiveRouteSnapshot, isDark: Bool) {
+        let pad: CGFloat = 12
+        let bannerH: CGFloat = min(64, max(50, rect.height * 0.10))
+        let bannerRect = CGRect(x: pad, y: pad, width: rect.width - pad * 2, height: bannerH)
+        let path = UIBezierPath(roundedRect: bannerRect, cornerRadius: 16).cgPath
+
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.setFillColor(isDark
+            ? CGColor(red: 0.05, green: 0.34, blue: 0.24, alpha: 0.92)
+            : CGColor(red: 0.04, green: 0.42, blue: 0.29, alpha: 0.94))
+        ctx.fillPath()
+        ctx.restoreGState()
+
+        UIGraphicsPushContext(ctx)
+        let titleAttrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: min(17, bannerH * 0.32), weight: .bold),
+            .foregroundColor: UIColor.white
+        ]
+        let pStyle = NSMutableParagraphStyle()
+        pStyle.lineBreakMode = .byTruncatingTail
+        var nameAttrs = titleAttrs
+        nameAttrs[.paragraphStyle] = pStyle
+
+        let distText = Self.formatDistance(route.remainingDistanceMeters)
+        let distSize = (distText as NSString).size(withAttributes: titleAttrs)
+        (distText as NSString).draw(
+            at: CGPoint(x: bannerRect.maxX - 14 - distSize.width, y: bannerRect.midY - distSize.height / 2),
+            withAttributes: titleAttrs
+        )
+
+        let label = "GPX · \(route.destinationName)"
+        let nameW = max(40, bannerRect.width - 28 - distSize.width - 10)
+        (label as NSString).draw(
+            in: CGRect(x: bannerRect.minX + 14, y: bannerRect.midY - distSize.height / 2, width: nameW, height: distSize.height + 4),
+            withAttributes: nameAttrs
+        )
+        UIGraphicsPopContext()
+    }
+
     private func drawCarPlayManeuverBanner(
         in ctx: CGContext,
         rect: CGRect,
@@ -259,9 +296,8 @@ public final class CarPlayRenderer {
         let pad: CGFloat = 12
         let bannerH: CGFloat = min(92, max(70, rect.height * 0.145))
         let bannerRect = CGRect(x: pad, y: pad, width: rect.width - pad * 2, height: bannerH)
-        let radius: CGFloat = 18
+        let path = UIBezierPath(roundedRect: bannerRect, cornerRadius: 18).cgPath
 
-        let path = UIBezierPath(roundedRect: bannerRect, cornerRadius: radius).cgPath
         ctx.saveGState()
         ctx.addPath(path)
         ctx.setFillColor(CGColor(red: 0.05, green: 0.36, blue: 0.25, alpha: 0.94))
@@ -272,40 +308,33 @@ public final class CarPlayRenderer {
         ctx.strokePath()
         ctx.restoreGState()
 
-        // Icono de dirección a la izquierda
         let iconRect = CGRect(x: bannerRect.minX + 14, y: bannerRect.midY - 20, width: 40, height: 40)
         drawTurnIcon(in: ctx, rect: iconRect, type: step.maneuverType, modifier: step.modifier)
 
         let textX = iconRect.maxX + 12
         let textW = bannerRect.maxX - textX - 14
 
-        // Distancia a la próxima maniobra
         let distText = Self.formatDistance(route.distanceToNextTurnMeters)
         UIGraphicsPushContext(ctx)
         let distAttrs: [NSAttributedString.Key: Any] = [
             .font: UIFont.systemFont(ofSize: min(26, bannerH * 0.34), weight: .bold),
             .foregroundColor: UIColor.white
         ]
-        let distRect = CGRect(x: textX, y: bannerRect.minY + 10, width: textW * 0.62, height: 32)
-        (distText as NSString).draw(in: distRect, withAttributes: distAttrs)
+        (distText as NSString).draw(in: CGRect(x: textX, y: bannerRect.minY + 10, width: textW * 0.62, height: 32), withAttributes: distAttrs)
 
-        // ETA compacto arriba a la derecha
         let etaText = Self.formatETA(seconds: route.remainingDurationSeconds)
         let etaAttrs: [NSAttributedString.Key: Any] = [
             .font: UIFont.systemFont(ofSize: min(16, bannerH * 0.22), weight: .semibold),
             .foregroundColor: UIColor(white: 1.0, alpha: 0.88)
         ]
         let etaSize = (etaText as NSString).size(withAttributes: etaAttrs)
-        let etaPoint = CGPoint(x: bannerRect.maxX - 14 - etaSize.width, y: bannerRect.minY + 14)
-        (etaText as NSString).draw(at: etaPoint, withAttributes: etaAttrs)
+        (etaText as NSString).draw(at: CGPoint(x: bannerRect.maxX - 14 - etaSize.width, y: bannerRect.minY + 14), withAttributes: etaAttrs)
 
-        // Calle / instrucción
         let subAttrs: [NSAttributedString.Key: Any] = [
             .font: UIFont.systemFont(ofSize: min(17, bannerH * 0.22), weight: .medium),
             .foregroundColor: UIColor(white: 0.96, alpha: 0.95)
         ]
-        let subRect = CGRect(x: textX, y: bannerRect.minY + bannerH * 0.50, width: textW, height: bannerH * 0.42)
-        (step.instruction as NSString).draw(in: subRect, withAttributes: subAttrs)
+        (step.instruction as NSString).draw(in: CGRect(x: textX, y: bannerRect.minY + bannerH * 0.50, width: textW, height: bannerH * 0.42), withAttributes: subAttrs)
         UIGraphicsPopContext()
     }
 
@@ -356,7 +385,7 @@ public final class CarPlayRenderer {
     private func drawCarPlayBottomDock(
         in ctx: CGContext,
         rect: CGRect,
-        theme: CarPlayMapTheme,
+        isDark: Bool,
         nowPlaying: NowPlayingInfo
     ) {
         let pad: CGFloat = 12
@@ -366,23 +395,22 @@ public final class CarPlayRenderer {
 
         ctx.saveGState()
         ctx.addPath(path)
-        let fillColor = (theme == .dark)
-            ? CGColor(red: 0.07, green: 0.10, blue: 0.14, alpha: 0.88)
+        let fillColor = isDark
+            ? CGColor(red: 0.06, green: 0.09, blue: 0.14, alpha: 0.88)
             : CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.90)
         ctx.setFillColor(fillColor)
         ctx.fillPath()
         ctx.addPath(path)
-        ctx.setStrokeColor(CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: theme == .dark ? 0.14 : 0.35))
+        ctx.setStrokeColor(CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: isDark ? 0.16 : 0.40))
         ctx.setLineWidth(1.0)
         ctx.strokePath()
         ctx.restoreGState()
 
-        let textColor: UIColor = (theme == .dark) ? .white : UIColor(white: 0.1, alpha: 1.0)
-        let subColor: UIColor = (theme == .dark) ? UIColor(white: 0.72, alpha: 1.0) : UIColor(white: 0.35, alpha: 1.0)
+        let textColor: UIColor = isDark ? .white : UIColor(white: 0.1, alpha: 1.0)
+        let subColor: UIColor = isDark ? UIColor(white: 0.72, alpha: 1.0) : UIColor(white: 0.35, alpha: 1.0)
 
         UIGraphicsPushContext(ctx)
 
-        // Reloj compacto
         let timeStr = clockFormatter.string(from: Date())
         let timeAttrs: [NSAttributedString.Key: Any] = [
             .font: UIFont.monospacedDigitSystemFont(ofSize: min(20, dockH * 0.40), weight: .bold),
@@ -394,12 +422,10 @@ public final class CarPlayRenderer {
             withAttributes: timeAttrs
         )
 
-        // Separador vertical
         let sepX = dockRect.minX + 16 + timeSize.width + 12
         ctx.setFillColor(subColor.withAlphaComponent(0.4).cgColor)
         ctx.fill(CGRect(x: sepX, y: dockRect.minY + 12, width: 1, height: dockH - 24))
 
-        // Canción actual (solo título/artista, nunca velocidad ni RPM)
         let musicX = sepX + 12
         let musicW = dockRect.maxX - musicX - 16
         let notePrefix = nowPlaying.isPlaying ? "♪ " : ""

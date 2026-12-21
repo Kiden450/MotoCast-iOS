@@ -161,7 +161,7 @@ jobs:
           entry = {
               "version": version,
               "date": date_iso,
-              "localizedDescription": "Build automático v" + version + ": modo Compartir Pantalla estirado (solo MotoCast en selector ReplayKit) y modo CarPlay pantalla apagada con OpenH264 CPU, sin velocímetro ni RPM.",
+              "localizedDescription": "Build automático v" + version + ": mapas gratuitos sin API key (ESRI Oscuro/Claro, OSM, OpenTopoMap Trail, Satélite), importación de rutas .GPX, sockets POSIX para ReplayKit con refresco estático, accesos rápidos a Waze/Google Maps/OsmAnd/DMD2/Wikiloc y diagnóstico persistente.",
               "downloadURL": dl_url,
               "size": size,
               "minOSVersion": "17.0"

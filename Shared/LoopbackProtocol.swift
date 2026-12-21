@@ -87,8 +87,7 @@ public final class LoopbackFrameDecoder {
             }
         }
 
-        // Compactar ocasionalmente si creció demasiado
-        if buffer.isEmpty && buffer.capacity > 512 * 1024 {
+        if buffer.isEmpty {
             buffer = Data()
         }
 

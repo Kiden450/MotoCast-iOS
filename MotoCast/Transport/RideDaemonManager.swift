@@ -84,11 +84,10 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
             config.timeZoneID = TimeZone.current.identifier
             config.timeZoneOffsetSeconds = TimeZone.current.secondsFromGMT()
 
-            var newSession: ApiMobileSession?
-            do {
-                newSession = try ApiNewMobileSession(config, self)
-            } catch {
-                self.reportFatal("Error creando sesión: \(error.localizedDescription)")
+            var sessionErr: NSError?
+            let newSession = ApiNewMobileSession(config, self, &sessionErr)
+            if let sessionErr = sessionErr {
+                self.reportFatal("Error creando sesión: \(sessionErr.localizedDescription)")
                 return
             }
 

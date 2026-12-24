@@ -16,10 +16,15 @@ public final class HardwareH264Encoder {
     private var currentHeight: Int = 0
     private var currentFPS: Int = 0
     private var currentBitrate: Int = 0
+    private var currentUseBaseline: Bool = false
     private var forceNextIDR = true
     private var spsData: Data?
     private var ppsData: Data?
     private var frameCounter: Int64 = 0
+    private var lastEncodeDurationMs: Double = 0
+    private var totalEncodedBytes: Int64 = 0
+    private var totalEncodedFrames: Int64 = 0
+    private var encodeStartTimes: [CFTimeInterval] = []
 
     private static let annexBStartCode = Data([0x00, 0x00, 0x00, 0x01])
 
@@ -35,11 +40,23 @@ public final class HardwareH264Encoder {
         return session != nil
     }
 
-    public func configure(width: Int, height: Int, fps: Int, bitrateBps: Int) -> Bool {
+    public var averageFrameBytes: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return totalEncodedFrames > 0 ? Int(totalEncodedBytes / totalEncodedFrames) : 0
+    }
+
+    public var recentEncodeMs: Double {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastEncodeDurationMs
+    }
+
+    public func configure(width: Int, height: Int, fps: Int, bitrateBps: Int, useBaselineProfile: Bool = false) -> Bool {
         let alignedW = max(64, width & ~0x0F)
         let alignedH = max(64, height & ~0x0F)
         let safeFPS = max(5, min(60, fps))
-        let safeBitrate = max(400_000, min(8_000_000, bitrateBps))
+        let safeBitrate = max(600_000, min(10_000_000, bitrateBps))
 
         lock.lock()
         defer { lock.unlock() }
@@ -48,7 +65,8 @@ public final class HardwareH264Encoder {
            alignedW == currentWidth,
            alignedH == currentHeight,
            safeFPS == currentFPS,
-           safeBitrate == currentBitrate {
+           safeBitrate == currentBitrate,
+           useBaselineProfile == currentUseBaseline {
             return true
         }
 
@@ -77,16 +95,21 @@ public final class HardwareH264Encoder {
             return false
         }
 
-        // Perfil compatible con decodificadores TFT embebidos (sin B-frames, baja latencia)
+        // Perfil compatible con decodificadores TFT embebidos (sin B-frames, cero lookahead, GOP corto)
+        let profileLevel = useBaselineProfile
+            ? kVTProfileLevel_H264_Baseline_AutoLevel
+            : kVTProfileLevel_H264_Main_AutoLevel
         VTSessionSetProperty(created, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
-        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_Baseline_AutoLevel)
+        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_ProfileLevel, value: profileLevel)
         VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
-        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: max(2, safeFPS / 2) as CFNumber)
-        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: 0.75 as CFNumber)
+        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: 0 as CFNumber)
+        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: 5 as CFNumber)
+        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: 0.25 as CFNumber)
         VTSessionSetProperty(created, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: safeFPS as CFNumber)
         VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AverageBitRate, value: safeBitrate as CFNumber)
 
-        let bytesPerSec = max(100_000, (safeBitrate * 3) / 16)
+        // Margen amplio (2.5x) para que los keyframes IDR sean nítidos y sin macrobloques
+        let bytesPerSec = max(250_000, (safeBitrate * 5) / 16)
         let dataRateLimits: [CFNumber] = [bytesPerSec as CFNumber, 1 as CFNumber]
         VTSessionSetProperty(created, key: kVTCompressionPropertyKey_DataRateLimits, value: dataRateLimits as CFArray)
 
@@ -101,9 +124,13 @@ public final class HardwareH264Encoder {
         self.currentHeight = alignedH
         self.currentFPS = safeFPS
         self.currentBitrate = safeBitrate
+        self.currentUseBaseline = useBaselineProfile
         self.forceNextIDR = true
         self.spsData = nil
         self.ppsData = nil
+        self.totalEncodedBytes = 0
+        self.totalEncodedFrames = 0
+        self.encodeStartTimes.removeAll()
         return true
     }
 
@@ -125,6 +152,10 @@ public final class HardwareH264Encoder {
         let fps = max(1, currentFPS)
         let pts = presentationTime ?? CMTime(value: frameCounter, timescale: Int32(fps))
         frameCounter += 1
+        encodeStartTimes.append(CFAbsoluteTimeGetCurrent())
+        if encodeStartTimes.count > 16 {
+            encodeStartTimes.removeFirst()
+        }
         lock.unlock()
 
         var frameProps: [CFString: Any]?
@@ -237,6 +268,14 @@ public final class HardwareH264Encoder {
         }
 
         if !output.isEmpty {
+            lock.lock()
+            totalEncodedBytes += Int64(output.count)
+            totalEncodedFrames += 1
+            if !encodeStartTimes.isEmpty {
+                let started = encodeStartTimes.removeFirst()
+                lastEncodeDurationMs = (CFAbsoluteTimeGetCurrent() - started) * 1000.0
+            }
+            lock.unlock()
             onEncodedFrame?(output, isKeyframe)
         }
     }

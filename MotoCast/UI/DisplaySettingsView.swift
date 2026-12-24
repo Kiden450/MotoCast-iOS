@@ -67,8 +67,8 @@ struct DisplaySettingsView: View {
                 }
 
                 Section("Rendimiento H.264") {
-                    Stepper("FPS Compartir pantalla: \(store.config.mirrorFPS)", value: $store.config.mirrorFPS, in: 10...30, step: 2)
-                    Stepper("FPS CarPlay: \(store.config.carPlayFPS)", value: $store.config.carPlayFPS, in: 8...24, step: 1)
+                    Stepper("FPS Compartir pantalla: \(store.config.mirrorFPS)", value: $store.config.mirrorFPS, in: 15...30, step: 5)
+                    Stepper("FPS CarPlay: \(store.config.carPlayFPS)", value: $store.config.carPlayFPS, in: 10...25, step: 1)
                     VStack(alignment: .leading) {
                         HStack {
                             Text("Bitrate")
@@ -76,9 +76,13 @@ struct DisplaySettingsView: View {
                             Text(String(format: "%.1f Mbps", store.config.bitrateMbps))
                                 .monospacedDigit()
                         }
-                        Slider(value: $store.config.bitrateMbps, in: 0.8...4.0, step: 0.2)
+                        Slider(value: $store.config.bitrateMbps, in: 1.0...8.0, step: 0.5)
                             .tint(.emeraldAccent)
                     }
+                    Toggle("Perfil H.264 Baseline (compatibilidad)", isOn: $store.config.useBaselineProfile)
+                    Text("Deja Baseline desactivado (perfil Main) para máxima nitidez en tu QJMotor SRT 450 RX. Actívalo solo si ves fallos de imagen.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
             .scrollContentBackground(.hidden)

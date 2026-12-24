@@ -213,6 +213,27 @@ public final class CarPlayRenderer {
             ctx.setStrokeColor(CGColor(red: 0.13, green: 0.88, blue: 0.58, alpha: 1.0))
             ctx.setLineWidth(7)
             ctx.strokePath()
+
+            // Marcador circular en inicio y fin de ruta GPX
+            if route.isGPX, let first = route.coordinates.first, let last = route.coordinates.last {
+                let fPt = TileMapEngine.latLonToTile(lat: first.latitude, lon: first.longitude, zoom: zoom)
+                let fx = CGFloat(fPt.x - centerTile.x) * tilePx
+                let fy = CGFloat(fPt.y - centerTile.y) * tilePx
+                ctx.setFillColor(CGColor(red: 0.13, green: 0.88, blue: 0.58, alpha: 1.0))
+                ctx.fillEllipse(in: CGRect(x: fx - 8, y: fy - 8, width: 16, height: 16))
+                ctx.setStrokeColor(UIColor.white.cgColor)
+                ctx.setLineWidth(2.5)
+                ctx.strokeEllipse(in: CGRect(x: fx - 8, y: fy - 8, width: 16, height: 16))
+
+                let lPt = TileMapEngine.latLonToTile(lat: last.latitude, lon: last.longitude, zoom: zoom)
+                let lx = CGFloat(lPt.x - centerTile.x) * tilePx
+                let ly = CGFloat(lPt.y - centerTile.y) * tilePx
+                ctx.setFillColor(CGColor(red: 0.94, green: 0.27, blue: 0.27, alpha: 1.0))
+                ctx.fillEllipse(in: CGRect(x: lx - 8, y: ly - 8, width: 16, height: 16))
+                ctx.setStrokeColor(UIColor.white.cgColor)
+                ctx.setLineWidth(2.5)
+                ctx.strokeEllipse(in: CGRect(x: lx - 8, y: ly - 8, width: 16, height: 16))
+            }
         }
 
         ctx.restoreGState()

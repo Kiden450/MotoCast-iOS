@@ -66,8 +66,8 @@ public enum POSIXLoopbackSocket {
         _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, size)
         _ = Darwin.setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, size)
 
-        var sndBuf: Int32 = 256 * 1024
-        var rcvBuf: Int32 = 256 * 1024
+        var sndBuf: Int32 = 64 * 1024
+        var rcvBuf: Int32 = 64 * 1024
         _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndBuf, size)
         _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvBuf, size)
     }

@@ -165,9 +165,11 @@ public struct StreamConfig: Codable, Equatable {
     public var aspectCompensation: Double = 1.0
 
     // Rendimiento H.264
-    public var mirrorFPS: Int = 24
-    public var carPlayFPS: Int = 15
-    public var bitrateMbps: Double = 2.0
+    public var mirrorFPS: Int = 30
+    public var carPlayFPS: Int = 20
+    public var bitrateMbps: Double = 4.5
+    /// Si se activa, usa H.264 Baseline en lugar de Main (fallback si el TFT muestra artefactos).
+    public var useBaselineProfile: Bool = false
 
     // Opciones de modo CarPlay (sin velocímetro ni RPM)
     public var mapStyle: CarPlayMapStyle = .streetDark
@@ -185,7 +187,7 @@ public struct StreamConfig: Codable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case scaleMode, resolutionPreset, rotation, margins, aspectCompensation
-        case mirrorFPS, carPlayFPS, bitrateMbps
+        case mirrorFPS, carPlayFPS, bitrateMbps, useBaselineProfile
         case mapStyle, mapTheme
         case headingUp, showBottomDock, voiceGuidanceEnabled, mapZoom
         case manualHostIP, manualHostPort, manualPackageName
@@ -198,9 +200,10 @@ public struct StreamConfig: Codable, Equatable {
         rotation = (try? c.decode(StreamRotation.self, forKey: .rotation)) ?? .deg0
         margins = (try? c.decode(EdgeMargins.self, forKey: .margins)) ?? EdgeMargins()
         aspectCompensation = (try? c.decode(Double.self, forKey: .aspectCompensation)) ?? 1.0
-        mirrorFPS = (try? c.decode(Int.self, forKey: .mirrorFPS)) ?? 24
-        carPlayFPS = (try? c.decode(Int.self, forKey: .carPlayFPS)) ?? 15
-        bitrateMbps = (try? c.decode(Double.self, forKey: .bitrateMbps)) ?? 2.0
+        mirrorFPS = (try? c.decode(Int.self, forKey: .mirrorFPS)) ?? 30
+        carPlayFPS = (try? c.decode(Int.self, forKey: .carPlayFPS)) ?? 20
+        bitrateMbps = (try? c.decode(Double.self, forKey: .bitrateMbps)) ?? 4.5
+        useBaselineProfile = (try? c.decode(Bool.self, forKey: .useBaselineProfile)) ?? false
 
         if let style = try? c.decode(CarPlayMapStyle.self, forKey: .mapStyle) {
             mapStyle = style
@@ -229,6 +232,7 @@ public struct StreamConfig: Codable, Equatable {
         try c.encode(mirrorFPS, forKey: .mirrorFPS)
         try c.encode(carPlayFPS, forKey: .carPlayFPS)
         try c.encode(bitrateMbps, forKey: .bitrateMbps)
+        try c.encode(useBaselineProfile, forKey: .useBaselineProfile)
         try c.encode(mapStyle, forKey: .mapStyle)
         try c.encode(headingUp, forKey: .headingUp)
         try c.encode(showBottomDock, forKey: .showBottomDock)
@@ -281,6 +285,7 @@ public struct MirrorHandshakeConfig: Codable, Equatable {
     public var scaleMode: StreamScaleMode
     public var rotation: StreamRotation
     public var margins: EdgeMargins
+    public var useBaselineProfile: Bool
 
     public init(
         width: Int,
@@ -289,7 +294,8 @@ public struct MirrorHandshakeConfig: Codable, Equatable {
         bitrateBps: Int,
         scaleMode: StreamScaleMode,
         rotation: StreamRotation,
-        margins: EdgeMargins
+        margins: EdgeMargins,
+        useBaselineProfile: Bool = false
     ) {
         self.width = width
         self.height = height
@@ -298,5 +304,6 @@ public struct MirrorHandshakeConfig: Codable, Equatable {
         self.scaleMode = scaleMode
         self.rotation = rotation
         self.margins = margins
+        self.useBaselineProfile = useBaselineProfile
     }
 }

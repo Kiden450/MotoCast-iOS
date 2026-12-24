@@ -31,9 +31,10 @@ public final class DualH264Encoder {
     private let lock = NSLock()
     private var isInBackground = false
     private var width = 480
-    private var height = 640
-    private var fps = 15
-    private var bitrateBps = 1_800_000
+    private var height = 800
+    private var fps = 20
+    private var bitrateBps = 4_500_000
+    private var useBaselineProfile = false
 
     public init() {
         hwEncoder.onEncodedFrame = { [weak self] data, isKey in
@@ -54,17 +55,18 @@ public final class DualH264Encoder {
         }
     }
 
-    public func configure(width: Int, height: Int, fps: Int, bitrateBps: Int) {
+    public func configure(width: Int, height: Int, fps: Int, bitrateBps: Int, useBaselineProfile: Bool = false) {
         let alignedW = max(64, width & ~0x0F)
         let alignedH = max(64, height & ~0x0F)
         let safeFPS = max(5, min(30, fps))
-        let safeBitrate = max(400_000, min(4_000_000, bitrateBps))
+        let safeBitrate = max(600_000, min(8_000_000, bitrateBps))
 
         lock.lock()
         self.width = alignedW
         self.height = alignedH
         self.fps = safeFPS
         self.bitrateBps = safeBitrate
+        self.useBaselineProfile = useBaselineProfile
         let bg = self.isInBackground
         lock.unlock()
 
@@ -74,7 +76,7 @@ public final class DualH264Encoder {
                 activeKind = .softwareOpenH264
             }
         } else {
-            if hwEncoder.configure(width: alignedW, height: alignedH, fps: safeFPS, bitrateBps: safeBitrate) {
+            if hwEncoder.configure(width: alignedW, height: alignedH, fps: safeFPS, bitrateBps: safeBitrate, useBaselineProfile: useBaselineProfile) {
                 swEncoder.invalidate()
                 activeKind = .hardware
             } else if swEncoder.configure(withWidth: Int32(alignedW), height: Int32(alignedH), fps: Int32(safeFPS), bitrateBps: Int32(safeBitrate)) {
@@ -91,6 +93,7 @@ public final class DualH264Encoder {
         let h = height
         let f = fps
         let b = bitrateBps
+        let base = useBaselineProfile
         lock.unlock()
 
         guard changed else { return }
@@ -104,7 +107,7 @@ public final class DualH264Encoder {
             }
         } else {
             onLog?("[Encoder] Primer plano -> intentando reactivar VideoToolbox (HW)")
-            if hwEncoder.configure(width: w, height: h, fps: f, bitrateBps: b) {
+            if hwEncoder.configure(width: w, height: h, fps: f, bitrateBps: b, useBaselineProfile: base) {
                 swEncoder.invalidate()
                 hwEncoder.requestKeyframe()
                 activeKind = .hardware

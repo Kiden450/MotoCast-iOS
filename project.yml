@@ -13,8 +13,8 @@ settings:
     TARGETED_DEVICE_FAMILY: "1"
     ENABLE_BITCODE: NO
     CODE_SIGN_STYLE: Manual
-    MARKETING_VERSION: "0.2.0"
-    CURRENT_PROJECT_VERSION: "2"
+    MARKETING_VERSION: "0.3.0"
+    CURRENT_PROJECT_VERSION: "3"
 
 targets:
   MotoCast:
@@ -57,6 +57,7 @@ targets:
       - sdk: CoreGraphics.framework
       - sdk: CoreImage.framework
       - sdk: CoreLocation.framework
+      - sdk: MapKit.framework
       - sdk: AVFoundation.framework
       - sdk: MediaPlayer.framework
       - sdk: ReplayKit.framework

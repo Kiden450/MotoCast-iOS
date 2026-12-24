@@ -37,25 +37,32 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
     private var config = MirrorHandshakeConfig(
         width: 480,
-        height: 640,
-        fps: 24,
-        bitrateBps: 2_000_000,
+        height: 800,
+        fps: 30,
+        bitrateBps: 4_500_000,
         scaleMode: .stretch,
         rotation: .deg0,
-        margins: EdgeMargins()
+        margins: EdgeMargins(),
+        useBaselineProfile: false
     )
 
     private var lastFrameTimestamp: CFTimeInterval = 0
     private var rawFramesSeen = 0
+    private var droppedBusyFrames = 0
     private var encodedFramesSent = 0
     private var lastSentTime: CFTimeInterval = 0
+    private var statsWindowStart: CFTimeInterval = 0
+    private var statsWindowFrames = 0
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
         stateLock.lock()
         isActive = true
         rawFramesSeen = 0
+        droppedBusyFrames = 0
         encodedFramesSent = 0
         lastSentTime = 0
+        statsWindowStart = CFAbsoluteTimeGetCurrent()
+        statsWindowFrames = 0
         stateLock.unlock()
 
         let tsStatus = VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &transferSession)
@@ -65,13 +72,27 @@ final class SampleHandler: RPBroadcastSampleHandler {
             let packet = LoopbackProtocol.encode(type: .videoFrame, payload: annexB)
             let ok = self.sendPacket(packet)
             if ok {
+                let now = CFAbsoluteTimeGetCurrent()
                 self.stateLock.lock()
                 self.encodedFramesSent += 1
                 let count = self.encodedFramesSent
-                self.lastSentTime = CFAbsoluteTimeGetCurrent()
-                self.stateLock.unlock()
+                self.lastSentTime = now
+                self.statsWindowFrames += 1
+                let elapsed = now - self.statsWindowStart
+                var statsMessage: String?
                 if count == 1 {
-                    self.sendStatus("Frame H.264 #1 enviado (\(annexB.count) B, IDR=\(isKey))")
+                    statsMessage = "Frame H.264 #1 enviado (\(annexB.count) B, IDR=\(isKey))"
+                } else if count % 90 == 0 && elapsed > 0.1 {
+                    let fps = Double(self.statsWindowFrames) / elapsed
+                    let avgKB = Double(self.encoder.averageFrameBytes) / 1024.0
+                    let drops = self.droppedBusyFrames
+                    self.statsWindowStart = now
+                    self.statsWindowFrames = 0
+                    statsMessage = String(format: "%.0f fps · avg %.1f KB · enc %.1f ms · drops %d", fps, avgKB, self.encoder.recentEncodeMs, drops)
+                }
+                self.stateLock.unlock()
+                if let msg = statsMessage {
+                    self.sendStatus(msg)
                 }
             }
         }
@@ -137,6 +158,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         let seen = rawFramesSeen
         let busy = isEncoding
         if busy {
+            droppedBusyFrames += 1
             stateLock.unlock()
             return
         }
@@ -144,8 +166,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
         stateLock.unlock()
 
         let now = CFAbsoluteTimeGetCurrent()
-        let minInterval = 1.0 / Double(max(8, min(30, activeConfig.fps)))
-        if seen > 1 && now - lastFrameTimestamp < minInterval * 0.85 {
+        let minInterval = 1.0 / Double(max(10, min(30, activeConfig.fps)))
+        if seen > 1 && now - lastFrameTimestamp < minInterval * 0.98 {
             stateLock.lock()
             isEncoding = false
             stateLock.unlock()
@@ -172,7 +194,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
                     width: activeConfig.width,
                     height: activeConfig.height,
                     fps: activeConfig.fps,
-                    bitrateBps: activeConfig.bitrateBps
+                    bitrateBps: activeConfig.bitrateBps,
+                    useBaselineProfile: activeConfig.useBaselineProfile
                 )
                 if !ok {
                     self.sendStatus("Error configurando VideoToolbox \(activeConfig.width)x\(activeConfig.height)")
@@ -202,7 +225,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private func startRepeatTimer() {
         repeatTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: encoderQueue)
-        timer.schedule(deadline: .now() + 0.35, repeating: 0.25, leeway: .milliseconds(25))
+        timer.schedule(deadline: .now() + 0.55, repeating: 0.50, leeway: .milliseconds(40))
         timer.setEventHandler { [weak self] in
             guard let self = self else { return }
             self.stateLock.lock()
@@ -213,7 +236,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
             let cached = self.latestScaledBuffer
             self.stateLock.unlock()
 
-            guard active, connected, !busy, sinceLast >= 0.22, let pb = cached else { return }
+            guard active, connected, !busy, sinceLast >= 0.45, let pb = cached else { return }
             let status = self.encoder.encode(pixelBuffer: pb, presentationTime: nil)
             if status != noErr && status != kVTInvalidSessionErr {
                 self.sendStatus("Aviso refresh estático: status=\(status)")
@@ -415,7 +438,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
                 width: newConfig.width,
                 height: newConfig.height,
                 fps: newConfig.fps,
-                bitrateBps: newConfig.bitrateBps
+                bitrateBps: newConfig.bitrateBps,
+                useBaselineProfile: newConfig.useBaselineProfile
             )
             self.encoder.requestKeyframe()
         }

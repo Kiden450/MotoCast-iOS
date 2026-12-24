@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import CoreVideo
+import CoreLocation
 
 /// Controla el bucle de renderizado CPU (`CarPlayRenderer`) + codificación híbrida
 /// (`DualH264Encoder`: VideoToolbox en primer plano / OpenH264 cuando la pantalla está apagada).
@@ -58,7 +59,13 @@ public final class CarPlaySessionController: ObservableObject {
 
         if isRunning {
             let bitrate = Int(newConfig.bitrateMbps * 1_000_000)
-            encoder.configure(width: size.width, height: size.height, fps: newConfig.carPlayFPS, bitrateBps: bitrate)
+            encoder.configure(
+                width: size.width,
+                height: size.height,
+                fps: newConfig.carPlayFPS,
+                bitrateBps: bitrate,
+                useBaselineProfile: newConfig.useBaselineProfile
+            )
             rescheduleTimer(fps: newConfig.carPlayFPS)
         }
     }
@@ -82,9 +89,10 @@ public final class CarPlaySessionController: ObservableObject {
         let h = canvasHeight
         let fps = max(5, min(25, config.carPlayFPS))
         let bitrate = Int(config.bitrateMbps * 1_000_000)
+        let baseline = config.useBaselineProfile
         stateLock.unlock()
 
-        encoder.configure(width: w, height: h, fps: fps, bitrateBps: bitrate)
+        encoder.configure(width: w, height: h, fps: fps, bitrateBps: bitrate, useBaselineProfile: baseline)
         encoder.requestKeyframe()
 
         isRunning = true
@@ -122,10 +130,19 @@ public final class CarPlaySessionController: ObservableObject {
         let appActive = isAppActive
         stateLock.unlock()
 
-        let loc = keepAlive.lastLocation
-        let heading = keepAlive.currentHeading
+        let loc: CLLocation?
+        let heading: Double?
         let routeSnap = navigation.snapshot
         let track = nowPlaying.current
+
+        if navigation.previewRouteOnMap, let previewCenter = navigation.routePreviewCenter {
+            // Modo previsualización GPX/ruta: centrar sobre el track con Norte arriba
+            loc = CLLocation(latitude: previewCenter.latitude, longitude: previewCenter.longitude)
+            heading = 0.0
+        } else {
+            loc = keepAlive.lastLocation
+            heading = keepAlive.currentHeading
+        }
 
         guard let pb = renderer.renderFrame(
             width: w,

@@ -10,6 +10,9 @@ struct MotoCastApp: App {
             MainTabView()
                 .environmentObject(store)
                 .preferredColorScheme(.dark)
+                .onOpenURL { url in
+                    store.handleIncomingFile(url)
+                }
         }
     }
 }
@@ -84,8 +87,9 @@ public final class MotoCastStore: ObservableObject {
 
         loopback.configProvider = { [weak self] in
             self?.makeMirrorHandshakeConfig() ?? MirrorHandshakeConfig(
-                width: 480, height: 640, fps: 24, bitrateBps: 2_000_000,
-                scaleMode: .stretch, rotation: .deg0, margins: EdgeMargins()
+                width: 480, height: 800, fps: 30, bitrateBps: 4_500_000,
+                scaleMode: .stretch, rotation: .deg0, margins: EdgeMargins(),
+                useBaselineProfile: false
             )
         }
 
@@ -96,7 +100,7 @@ public final class MotoCastStore: ObservableObject {
                     cp.stop()
                 }
             }
-            daemonRef?.pushH264Frame(annexB)
+            daemonRef?.pushH264Frame(annexB, source: "mirror")
         }
 
         daemon.onKeyframeRequested = { [weak loopbackRef, weak carPlayRef] in
@@ -111,7 +115,7 @@ public final class MotoCastStore: ObservableObject {
         }
 
         carPlay.onEncodedFrame = { [weak daemonRef] annexB in
-            daemonRef?.pushH264Frame(annexB)
+            daemonRef?.pushH264Frame(annexB, source: "carplay")
         }
         carPlay.onEncoderChanged = { [weak self] kind in
             DispatchQueue.main.async {
@@ -157,8 +161,20 @@ public final class MotoCastStore: ObservableObject {
             bitrateBps: Int(config.bitrateMbps * 1_000_000),
             scaleMode: config.scaleMode,
             rotation: config.rotation,
-            margins: config.margins
+            margins: config.margins,
+            useBaselineProfile: config.useBaselineProfile
         )
+    }
+
+    public func handleIncomingFile(_ url: URL) {
+        if navigation.importGPX(from: url) {
+            if config.mapZoom > 14 {
+                config.mapZoom = 13
+            }
+            if !carPlay.isRunning {
+                toggleCarPlay()
+            }
+        }
     }
 
     public func pushUpdatedConfigToPipelines() {

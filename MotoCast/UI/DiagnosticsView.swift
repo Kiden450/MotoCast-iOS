@@ -16,7 +16,10 @@ struct DiagnosticsView: View {
                     row("supportExtendProtocol", store.daemon.supportExtendProtocol.map(String.init) ?? "—")
                     row("Codificador activo", store.activeEncoderText)
                     row("FPS / Frames enviados", "\(String(format: "%.1f", store.daemon.currentFPS)) fps · \(store.daemon.framesSent)")
-                    row("Frames ReplayKit (Modo 1)", "\(store.loopback.mirrorFramesReceived)")
+                    row("Pulls moto / Hz", "\(store.daemon.videoPullCount) · \(String(format: "%.1f", store.daemon.measuredPullHz)) Hz")
+                    row("Tamaño frame (avg / últ.)", "\(String(format: "%.1f", Double(store.daemon.avgFrameBytes) / 1024.0)) / \(String(format: "%.1f", Double(store.daemon.lastFrameBytes) / 1024.0)) KB")
+                    row("Clock / Heartbeats", "\(store.daemon.clockQueryCount) / \(store.daemon.heartbeatCount)")
+                    row("Frames Mirror / CarPlay", "\(store.daemon.mirrorFrameCount) / \(store.daemon.carPlayFrameCount)")
                     row("Extensión ReplayKit", BroadcastExtensionDetector.describe())
                 }
 

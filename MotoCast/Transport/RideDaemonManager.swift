@@ -21,6 +21,14 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
     @Published public private(set) var lastError: String = ""
     @Published public private(set) var framesSent: Int = 0
     @Published public private(set) var currentFPS: Double = 0
+    @Published public private(set) var clockQueryCount: Int = 0
+    @Published public private(set) var heartbeatCount: Int = 0
+    @Published public private(set) var videoPullCount: UInt64 = 0
+    @Published public private(set) var measuredPullHz: Double = 0
+    @Published public private(set) var avgFrameBytes: Int = 0
+    @Published public private(set) var lastFrameBytes: Int = 0
+    @Published public private(set) var mirrorFrameCount: Int = 0
+    @Published public private(set) var carPlayFrameCount: Int = 0
     @Published public private(set) var logs: [String] = []
     @Published public private(set) var savedSessionReport: String = ""
 
@@ -32,6 +40,10 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
     private let persistQueue = DispatchQueue(label: "com.kiden450.motocast.diagnostics.disk", qos: .utility)
     private var fpsWindowStart = CFAbsoluteTimeGetCurrent()
     private var fpsWindowFrames = 0
+    private var totalFrameBytes: Int64 = 0
+    private var totalFramesCount: Int64 = 0
+    private var lastPullSampleTime: CFAbsoluteTime = 0
+    private var lastPullSampleCount: UInt64 = 0
     private var lastPersistTime: CFAbsoluteTime = 0
     private var snapshotConfig = StreamConfig()
     private var snapshotEncoder = ActiveEncoderKind.idle.rawValue
@@ -118,6 +130,18 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
             self.lastError = ""
             self.framesSent = 0
             self.currentFPS = 0
+            self.clockQueryCount = 0
+            self.heartbeatCount = 0
+            self.videoPullCount = 0
+            self.measuredPullHz = 0
+            self.avgFrameBytes = 0
+            self.lastFrameBytes = 0
+            self.mirrorFrameCount = 0
+            self.carPlayFrameCount = 0
+            self.totalFrameBytes = 0
+            self.totalFramesCount = 0
+            self.lastPullSampleTime = 0
+            self.lastPullSampleCount = 0
             self.negotiatedWidth = 0
             self.negotiatedHeight = 0
             self.supportExtendProtocol = nil
@@ -129,7 +153,9 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
         sessionQueue.async { [weak self] in
             guard let self = self else { return }
 
-            guard let config = ApiNewMobileConfig(nil, targetFPS, 15, 5, 5, 2) else {
+            // Pasar 60 fps a RideDaemon para que su interval interno (16.6 ms) NO frene nunca
+            // el reloj de sondeo real de la moto (~30 Hz en QJMotor SRT 450 RX).
+            guard let config = ApiNewMobileConfig(nil, 60, 15, 5, 5, 2) else {
                 self.reportFatal("No se pudo crear ApiMobileConfig")
                 return
             }
@@ -190,22 +216,33 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
         }
     }
 
-    public func pushH264Frame(_ annexBData: Data) {
+    public func pushH264Frame(_ annexBData: Data, source: String = "other") {
         guard !annexBData.isEmpty else { return }
         sessionQueue.async { [weak self] in
             guard let self = self, let activeSession = self.session else { return }
             activeSession.pushFrame(annexBData)
+            let byteCount = annexBData.count
+            self.totalFrameBytes += Int64(byteCount)
+            self.totalFramesCount += 1
             self.fpsWindowFrames += 1
             let now = CFAbsoluteTimeGetCurrent()
             let elapsed = now - self.fpsWindowStart
             if elapsed >= 1.0 {
                 let measuredFPS = Double(self.fpsWindowFrames) / elapsed
                 let countDelta = self.fpsWindowFrames
+                let avgB = self.totalFramesCount > 0 ? Int(self.totalFrameBytes / self.totalFramesCount) : 0
                 self.fpsWindowStart = now
                 self.fpsWindowFrames = 0
                 DispatchQueue.main.async {
                     self.currentFPS = measuredFPS
                     self.framesSent += countDelta
+                    self.avgFrameBytes = avgB
+                    self.lastFrameBytes = byteCount
+                    if source == "mirror" {
+                        self.mirrorFrameCount += countDelta
+                    } else if source == "carplay" {
+                        self.carPlayFrameCount += countDelta
+                    }
                     self.persistSnapshotIfNeeded(force: false)
                 }
             }
@@ -239,6 +276,17 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
         if source == 3 {
             handleMediaControlEvent(command: command, payload: payload)
         } else if source == 2 {
+            // Evitar saturar el log con consultas periódicas de reloj (0x10450/0x10451) y heartbeats (0x70000001)
+            if command == 0x10450 || command == 0x10451 {
+                if command == 0x10450 {
+                    DispatchQueue.main.async { self.clockQueryCount += 1 }
+                }
+                return
+            }
+            if command == 0x70000001 {
+                DispatchQueue.main.async { self.heartbeatCount += 1 }
+                return
+            }
             let preview = payload.flatMap { String(data: $0, encoding: .utf8) } ?? ""
             let shortPreview = preview.count > 160 ? String(preview.prefix(160)) + "..." : preview
             appendLog("PXC cmd=0x\(String(command, radix: 16)) bytes=\(payload?.count ?? 0) \(shortPreview)")
@@ -250,7 +298,24 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
                 for i in 1..<9 {
                     count = (count << 8) | UInt64(p[i])
                 }
-                appendLog("Transport VideoPulls: phase=\(p[0]) pulls=\(count)")
+                let phase = p[0]
+                let now = CFAbsoluteTimeGetCurrent()
+                var hz = self.measuredPullHz
+                if self.lastPullSampleTime > 0 && count > self.lastPullSampleCount {
+                    let dt = now - self.lastPullSampleTime
+                    if dt >= 0.5 {
+                        hz = Double(count - self.lastPullSampleCount) / dt
+                    }
+                }
+                self.lastPullSampleTime = now
+                self.lastPullSampleCount = count
+                DispatchQueue.main.async {
+                    self.videoPullCount = count
+                    self.measuredPullHz = hz
+                }
+                if phase != 2 {
+                    appendLog("Transport VideoPulls: phase=\(phase) pulls=\(count) (\(String(format: "%.1f", hz)) Hz)")
+                }
             } else {
                 appendLog("Transport cmd=\(command) bytes=\(payload?.count ?? 0)")
             }
@@ -328,8 +393,11 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
             "supportExtendProtocol: \(supportExtendProtocol.map(String.init) ?? "no recibido")",
             "MediaCtrlScreenConf (cmd 96): \(lastScreenConfJSON.isEmpty ? "no recibido" : lastScreenConfJSON)",
             "Codificador activo: \(snapshotEncoder)",
-            "FPS saliente: \(String(format: "%.1f", currentFPS)) | Frames enviados: \(framesSent)",
+            "FPS saliente: \(String(format: "%.1f", currentFPS)) | Frames enviados: \(framesSent) (Mirror: \(mirrorFrameCount), CarPlay: \(carPlayFrameCount))",
+            "Pulls moto: \(videoPullCount) (\(String(format: "%.1f", measuredPullHz)) Hz) | Clock q: \(clockQueryCount) | Heartbeats: \(heartbeatCount)",
+            "Tamaño frame: avg \(String(format: "%.1f", Double(avgFrameBytes) / 1024.0)) KB | último \(String(format: "%.1f", Double(lastFrameBytes) / 1024.0)) KB",
             "Escalado: \(snapshotConfig.scaleMode.rawValue) | Comp. aspecto: \(String(format: "%.2f", snapshotConfig.aspectCompensation)) | Rotación: \(snapshotConfig.rotation.rawValue)°",
+            "Perfil H.264: \(snapshotConfig.useBaselineProfile ? "Baseline" : "Main") | Bitrate: \(String(format: "%.1f", snapshotConfig.bitrateMbps)) Mbps | Mirror FPS: \(snapshotConfig.mirrorFPS)",
             "Mapa CarPlay: \(snapshotConfig.mapStyle.rawValue) | Zoom: \(snapshotConfig.mapZoom)",
             "Márgenes: T=\(snapshotConfig.margins.top) B=\(snapshotConfig.margins.bottom) L=\(snapshotConfig.margins.left) R=\(snapshotConfig.margins.right)",
             "Preset resolución: \(snapshotConfig.resolutionPreset.rawValue)",

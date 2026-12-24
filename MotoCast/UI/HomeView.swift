@@ -56,19 +56,21 @@ struct HomeView: View {
                 allowsMultipleSelection: false
             ) { result in
                 if case .success(let urls) = result, let url = urls.first {
-                    if store.navigation.importGPX(from: url) && !store.carPlay.isRunning {
-                        store.toggleCarPlay()
-                    }
+                    store.handleIncomingFile(url)
                 }
             }
         }
     }
 
     private var gpxContentTypes: [UTType] {
-        var types: [UTType] = [.xml, .data]
-        if let gpx = UTType(filenameExtension: "gpx") {
-            types.insert(gpx, at: 0)
+        var types: [UTType] = []
+        if let gpxType = UTType("com.topografix.gpx") {
+            types.append(gpxType)
         }
+        if let gpxExt = UTType(filenameExtension: "gpx") {
+            types.append(gpxExt)
+        }
+        types.append(contentsOf: [.xml, .item])
         return types
     }
 
@@ -349,7 +351,7 @@ struct HomeView: View {
             // Buscador de destino + botón importar GPX
             HStack(spacing: 8) {
                 TextField(
-                    "Buscar destino...",
+                    "Buscar destino (Apple Maps)...",
                     text: Binding(
                         get: { store.navigation.searchQuery },
                         set: { store.navigation.searchQuery = $0 }
@@ -358,11 +360,19 @@ struct HomeView: View {
                 .textFieldStyle(.roundedBorder)
                 .submitLabel(.search)
                 .onSubmit {
-                    store.navigation.search(query: store.navigation.searchQuery, near: store.keepAlive.lastLocation)
+                    let origin = store.keepAlive.lastLocation?.coordinate
+                        ?? CLLocationCoordinate2D(latitude: 36.7113, longitude: -4.6305)
+                    store.navigation.searchAndRouteFirst(query: store.navigation.searchQuery, from: origin)
+                    if store.config.mapZoom > 16 { store.config.mapZoom = 15 }
+                    if !store.carPlay.isRunning { store.toggleCarPlay() }
                 }
 
                 Button {
-                    store.navigation.search(query: store.navigation.searchQuery, near: store.keepAlive.lastLocation)
+                    let origin = store.keepAlive.lastLocation?.coordinate
+                        ?? CLLocationCoordinate2D(latitude: 36.7113, longitude: -4.6305)
+                    store.navigation.searchAndRouteFirst(query: store.navigation.searchQuery, from: origin)
+                    if store.config.mapZoom > 16 { store.config.mapZoom = 15 }
+                    if !store.carPlay.isRunning { store.toggleCarPlay() }
                 } label: {
                     Image(systemName: "magnifyingglass")
                         .frame(width: 36, height: 36)
@@ -390,23 +400,24 @@ struct HomeView: View {
                     .foregroundStyle(.secondary)
             }
 
-            if !store.navigation.searchResults.isEmpty {
+            if !store.navigation.completions.isEmpty {
                 VStack(spacing: 6) {
-                    ForEach(store.navigation.searchResults) { item in
+                    ForEach(Array(store.navigation.completions.enumerated()), id: \.offset) { _, completion in
                         Button {
                             let origin = store.keepAlive.lastLocation?.coordinate
                                 ?? CLLocationCoordinate2D(latitude: 36.7113, longitude: -4.6305)
-                            store.navigation.calculateRoute(from: origin, to: item)
+                            store.navigation.selectCompletion(completion, from: origin)
+                            if store.config.mapZoom > 16 { store.config.mapZoom = 15 }
                             if !store.carPlay.isRunning {
                                 store.toggleCarPlay()
                             }
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(item.title)
+                                Text(completion.title)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.white)
-                                if !item.subtitle.isEmpty {
-                                    Text(item.subtitle)
+                                if !completion.subtitle.isEmpty {
+                                    Text(completion.subtitle)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -421,21 +432,59 @@ struct HomeView: View {
             }
 
             if store.navigation.hasActiveRoute {
-                HStack {
-                    Image(systemName: "arrow.triangle.turn.up.right.diamond.fill")
-                        .foregroundStyle(Color.emeraldAccent)
-                    Text(store.navigation.destinationName)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Spacer()
-                    Button("Quitar ruta") {
-                        store.navigation.clearRoute()
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Image(systemName: store.navigation.isGPXRoute ? "point.topleft.down.curvedto.point.bottomright.up" : "arrow.triangle.turn.up.right.diamond.fill")
+                            .foregroundStyle(Color.emeraldAccent)
+                        Text(store.navigation.destinationName)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Spacer()
+                        Text(String(format: "%.1f km", store.navigation.remainingDistance / 1000.0))
+                            .font(.caption.monospaced().weight(.bold))
+                            .foregroundStyle(Color.emeraldAccent)
                     }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.orange)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            store.navigation.previewRouteOnMap.toggle()
+                        } label: {
+                            Text(store.navigation.previewRouteOnMap ? "Seguir GPS" : "Ver ruta")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.white.opacity(0.12))
+                                .foregroundStyle(.white)
+                                .clipShape(Capsule())
+                        }
+
+                        if store.navigation.isGPXRoute {
+                            Button {
+                                let origin = store.keepAlive.lastLocation?.coordinate
+                                    ?? CLLocationCoordinate2D(latitude: 36.7113, longitude: -4.6305)
+                                store.navigation.navigateToGPXStart(from: origin)
+                            } label: {
+                                Text("Ir al inicio")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Color.emeraldAccent.opacity(0.22))
+                                    .foregroundStyle(Color.emeraldAccent)
+                                    .clipShape(Capsule())
+                            }
+                        }
+
+                        Spacer()
+
+                        Button("Quitar") {
+                            store.navigation.clearRoute()
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.orange)
+                    }
                 }
-                .padding(8)
+                .padding(10)
                 .background(Color.emeraldAccent.opacity(0.12))
                 .clipShape(RoundedRectangle(cornerRadius: 10))
             }

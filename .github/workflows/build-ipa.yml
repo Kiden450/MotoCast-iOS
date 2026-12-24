@@ -54,6 +54,7 @@ jobs:
               ("func NewMobileConfig(static []byte,", "func NewMobileConfig(staticSignal []byte,"),
               ("StaticSignal:        static,", "StaticSignal:        staticSignal,"),
               ("OnEvent(time int64, source int, command int, payload []byte)", "OnEvent(timestamp int64, source int, command int, payload []byte)"),
+              ("NewLiveStreamSource(cfg.TargetFPS, 3*time.Second, 6)", "NewLiveStreamSource(cfg.TargetFPS, 3*time.Second, 2)"),
           ]
           for old, new in repls:
               assert old in s, f"Missing expected pattern: {old}"
@@ -161,7 +162,7 @@ jobs:
           entry = {
               "version": version,
               "date": date_iso,
-              "localizedDescription": "Build automático v" + version + ": mapas gratuitos sin API key (ESRI Oscuro/Claro, OSM, OpenTopoMap Trail, Satélite), importación de rutas .GPX, sockets POSIX para ReplayKit con refresco estático, accesos rápidos a Waze/Google Maps/OsmAnd/DMD2/Wikiloc y diagnóstico persistente.",
+              "localizedDescription": "Build automático v" + version + ": latencia mínima a 30 fps reales en Modo 1 (buffer de 2 frames, H.264 Main 4.5 Mbps, GOP corto), búsqueda y rutas nativas con Apple MapKit en Modo 2, importación .GPX mejorada (incluye Abrir en MotoCast y previsualización) y diagnóstico limpio sin spam de reloj.",
               "downloadURL": dl_url,
               "size": size,
               "minOSVersion": "17.0"

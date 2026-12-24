@@ -18,6 +18,14 @@
       "screenshots": [],
       "versions": [
         {
+          "version": "0.4.0",
+          "date": "2026-12-24T19:37:41Z",
+          "localizedDescription": "Build automático v0.4.0: eliminado retardo artificial chunkSleep (3 ms/4 KB) en RideDaemon, cola IDR-safe sin artefactos, pipeline nativo NV12 en ReplayKit, envío directo sin saltos de hilo, reconexión automática, candado táctil mejorado en Modo 2 y guía Acceso Guiado en Modo 1.",
+          "downloadURL": "https://github.com/Kiden450/MotoCast-iOS/releases/download/v0.4.0/MotoCast-iOS.ipa",
+          "size": 3114452,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "0.3.0",
           "date": "2026-12-24T08:33:13Z",
           "localizedDescription": "Build automático v0.3.0: latencia mínima a 30 fps reales en Modo 1 (buffer de 2 frames, H.264 Main 4.5 Mbps, GOP corto), búsqueda y rutas nativas con Apple MapKit en Modo 2, importación .GPX mejorada (incluye Abrir en MotoCast y previsualización) y diagnóstico limpio sin spam de reloj.",

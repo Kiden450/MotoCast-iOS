@@ -23,6 +23,7 @@ struct HomeView: View {
     @State private var showManualConnect = false
     @State private var showExtensionAlert = false
     @State private var showGPXImporter = false
+    @State private var showTouchLockGuide = false
 
     private var detectedExtensionID: String? {
         BroadcastExtensionDetector.findBroadcastExtensionBundleID()
@@ -58,6 +59,9 @@ struct HomeView: View {
                 if case .success(let urls) = result, let url = urls.first {
                     store.handleIncomingFile(url)
                 }
+            }
+            .sheet(isPresented: $showTouchLockGuide) {
+                TouchLockGuideSheet()
             }
         }
     }
@@ -162,6 +166,24 @@ struct HomeView: View {
                     Text(store.daemon.lastError)
                         .font(.caption2.monospaced())
                         .foregroundStyle(.red)
+                }
+
+                if store.daemon.isAutoReconnecting {
+                    HStack(spacing: 8) {
+                        ProgressView().tint(.orange).scaleEffect(0.8)
+                        Text("Reconectando automáticamente (\(store.daemon.reconnectAttempt)/10)...")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.orange)
+                        Spacer()
+                        Button("Cancelar") {
+                            store.disconnect()
+                        }
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                    }
+                    .padding(10)
+                    .background(Color.orange.opacity(0.14))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
 
                 ForEach(store.discovery.bikes) { bike in
@@ -314,6 +336,26 @@ struct HomeView: View {
                         }
                     }
                 }
+            }
+
+            Button {
+                showTouchLockGuide = true
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "lock.fill")
+                        .foregroundStyle(Color.emeraldAccent)
+                    Text("Bloquear táctil en Waze / Maps (Acceso Guiado)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Color.white.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
             }
         }
         .padding()
@@ -543,12 +585,12 @@ struct HomeView: View {
                     store.isBlackoutActive = true
                 } label: {
                     VStack(spacing: 2) {
-                        Image(systemName: "moon.fill")
+                        Image(systemName: "lock.fill")
                             .font(.subheadline)
-                        Text("OLED")
+                        Text("Candado")
                             .font(.caption2.weight(.bold))
                     }
-                    .frame(width: 64, height: 50)
+                    .frame(width: 72, height: 50)
                     .background(Color.white.opacity(0.1))
                     .foregroundStyle(.white)
                     .clipShape(RoundedRectangle(cornerRadius: 14))

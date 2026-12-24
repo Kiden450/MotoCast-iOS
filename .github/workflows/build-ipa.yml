@@ -43,7 +43,7 @@ jobs:
           go install golang.org/x/mobile/cmd/gomobile@latest
           go install golang.org/x/mobile/cmd/gobind@latest
           cd /tmp/ridedaemon-lib
-          # Patch ObjC/C reserved keywords & embedded error interface in hud/api/mobile.go for gomobile iOS bind
+          # Patch ObjC/C reserved keywords, buffer size, chunkSleep & IDR-safe overflow in ridedaemon-lib
           python3 - <<'PY'
           p = "hud/api/mobile.go"
           with open(p, "r", encoding="utf-8") as f:
@@ -57,11 +57,54 @@ jobs:
               ("NewLiveStreamSource(cfg.TargetFPS, 3*time.Second, 6)", "NewLiveStreamSource(cfg.TargetFPS, 3*time.Second, 2)"),
           ]
           for old, new in repls:
-              assert old in s, f"Missing expected pattern: {old}"
+              assert old in s, f"Missing expected pattern in mobile.go: {old}"
               s = s.replace(old, new)
           with open(p, "w", encoding="utf-8") as f:
               f.write(s)
-          print("Patched hud/api/mobile.go cleanly")
+
+          c = "hud/core/cfmoto.go"
+          with open(c, "r", encoding="utf-8") as f:
+              cs = f.read()
+          old_ms = 'net.NewMediaStream(":10920", hud.muxSource, 0x1000, 3*time.Millisecond)'
+          new_ms = 'net.NewMediaStream(":10920", hud.muxSource, 0, 0)'
+          assert old_ms in cs, f"Missing expected pattern in cfmoto.go: {old_ms}"
+          cs = cs.replace(old_ms, new_ms)
+          with open(c, "w", encoding="utf-8") as f:
+              f.write(cs)
+
+          fs = "hud/stream/frame_sources.go"
+          with open(fs, "r", encoding="utf-8") as f:
+              fss = f.read()
+          old_ovf = """\tif s.count == s.capacity {
+          \t\t// Drop the oldest frame
+          \t\ts.aus[s.head] = nil
+          \t\ts.head = (s.head + 1) % s.capacity
+          \t\ts.count--
+          \t}"""
+          new_ovf = """\tif s.count == s.capacity {
+          \t\tif !s.opaque && hasAnnexBNALType(au, 5) {
+          \t\t\t// Fresh IDR: flush stale queued frames immediately for minimal latency
+          \t\t\tfor i := range s.aus {
+          \t\t\t\ts.aus[i] = nil
+          \t\t\t}
+          \t\t\ts.head = 0
+          \t\t\ts.tail = 0
+          \t\t\ts.count = 0
+          \t\t} else if !s.opaque {
+          \t\t\t// Predicted frame overflow: drop incoming P-frame and wait for next IDR to avoid artifacts
+          \t\t\ts.awaitIDR = true
+          \t\t\treturn
+          \t\t} else {
+          \t\t\ts.aus[s.head] = nil
+          \t\t\ts.head = (s.head + 1) % s.capacity
+          \t\t\ts.count--
+          \t\t}
+          \t}"""
+          assert old_ovf in fss, "Missing expected overflow block in frame_sources.go"
+          fss = fss.replace(old_ovf, new_ovf, 1)
+          with open(fs, "w", encoding="utf-8") as f:
+              f.write(fss)
+          print("Patched mobile.go, cfmoto.go (no chunkSleep), and frame_sources.go (IDR-safe overflow)")
           PY
           go get golang.org/x/mobile/bind
           gomobile init
@@ -162,7 +205,7 @@ jobs:
           entry = {
               "version": version,
               "date": date_iso,
-              "localizedDescription": "Build automático v" + version + ": latencia mínima a 30 fps reales en Modo 1 (buffer de 2 frames, H.264 Main 4.5 Mbps, GOP corto), búsqueda y rutas nativas con Apple MapKit en Modo 2, importación .GPX mejorada (incluye Abrir en MotoCast y previsualización) y diagnóstico limpio sin spam de reloj.",
+              "localizedDescription": "Build automático v" + version + ": eliminado retardo artificial chunkSleep (3 ms/4 KB) en RideDaemon, cola IDR-safe sin artefactos, pipeline nativo NV12 en ReplayKit, envío directo sin saltos de hilo, reconexión automática, candado táctil mejorado en Modo 2 y guía Acceso Guiado en Modo 1.",
               "downloadURL": dl_url,
               "size": size,
               "minOSVersion": "17.0"

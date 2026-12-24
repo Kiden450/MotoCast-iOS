@@ -31,13 +31,22 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
     @Published public private(set) var carPlayFrameCount: Int = 0
     @Published public private(set) var logs: [String] = []
     @Published public private(set) var savedSessionReport: String = ""
+    @Published public private(set) var isAutoReconnecting = false
+    @Published public private(set) var reconnectAttempt: Int = 0
 
     public var onKeyframeRequested: (() -> Void)?
     public var onGeometryNegotiated: ((Int, Int) -> Void)?
 
     private var session: ApiMobileSession?
+    private let sessionLock = NSLock()
     private let sessionQueue = DispatchQueue(label: "com.kiden450.motocast.ridedaemon", qos: .userInteractive)
+    private let statsLock = NSLock()
     private let persistQueue = DispatchQueue(label: "com.kiden450.motocast.diagnostics.disk", qos: .utility)
+    private var userInitiatedDisconnect = false
+    private var lastBikeForReconnect: DiscoveredBike?
+    private var lastTargetFPS: Int = 60
+    private var reconnectWorkItem: DispatchWorkItem?
+    private static let maxReconnectAttempts = 10
     private var fpsWindowStart = CFAbsoluteTimeGetCurrent()
     private var fpsWindowFrames = 0
     private var totalFrameBytes: Int64 = 0
@@ -121,8 +130,21 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
         }
     }
 
-    public func connect(to bike: DiscoveredBike, targetFPS: Int) {
-        disconnect()
+    public func connect(to bike: DiscoveredBike, targetFPS: Int, isAutoRetry: Bool = false) {
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = nil
+        userInitiatedDisconnect = false
+        lastBikeForReconnect = bike
+        lastTargetFPS = targetFPS
+
+        if !isAutoRetry {
+            DispatchQueue.main.async {
+                self.isAutoReconnecting = false
+                self.reconnectAttempt = 0
+            }
+        }
+
+        stopCurrentSessionOnly()
 
         DispatchQueue.main.async {
             self.phase = .connecting
@@ -138,17 +160,22 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
             self.lastFrameBytes = 0
             self.mirrorFrameCount = 0
             self.carPlayFrameCount = 0
-            self.totalFrameBytes = 0
-            self.totalFramesCount = 0
-            self.lastPullSampleTime = 0
-            self.lastPullSampleCount = 0
             self.negotiatedWidth = 0
             self.negotiatedHeight = 0
             self.supportExtendProtocol = nil
             self.lastScreenConfJSON = ""
             self.persistSnapshotIfNeeded(force: true)
         }
-        appendLog("Conectando a \(bike.ip):\(bike.port) pkg=\(bike.packageName) (\(bike.source))...")
+        statsLock.lock()
+        totalFrameBytes = 0
+        totalFramesCount = 0
+        fpsWindowFrames = 0
+        fpsWindowStart = CFAbsoluteTimeGetCurrent()
+        lastPullSampleTime = 0
+        lastPullSampleCount = 0
+        statsLock.unlock()
+
+        appendLog("\(isAutoRetry ? "[Auto-reconexión] " : "")Conectando a \(bike.ip):\(bike.port) pkg=\(bike.packageName) (\(bike.source))...")
 
         sessionQueue.async { [weak self] in
             guard let self = self else { return }
@@ -156,7 +183,7 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
             // Pasar 60 fps a RideDaemon para que su interval interno (16.6 ms) NO frene nunca
             // el reloj de sondeo real de la moto (~30 Hz en QJMotor SRT 450 RX).
             guard let config = ApiNewMobileConfig(nil, 60, 15, 5, 5, 2) else {
-                self.reportFatal("No se pudo crear ApiMobileConfig")
+                self.reportFatal("No se pudo crear ApiMobileConfig", allowReconnect: false)
                 return
             }
 
@@ -168,18 +195,20 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
             var sessionErr: NSError?
             let newSession = ApiNewMobileSession(config, self, &sessionErr)
             if let sessionErr = sessionErr {
-                self.reportFatal("Error creando sesión: \(sessionErr.localizedDescription)")
+                self.reportFatal("Error creando sesión: \(sessionErr.localizedDescription)", allowReconnect: true)
                 return
             }
 
             guard let activeSession = newSession else {
-                self.reportFatal("ApiNewMobileSession devolvió nil")
+                self.reportFatal("ApiNewMobileSession devolvió nil", allowReconnect: true)
                 return
             }
+            self.sessionLock.lock()
             self.session = activeSession
+            self.sessionLock.unlock()
 
             guard let host = ApiNewStreamHost(bike.ip, bike.port, bike.packageName) else {
-                self.reportFatal("No se pudo crear ApiStreamHost")
+                self.reportFatal("No se pudo crear ApiStreamHost", allowReconnect: false)
                 return
             }
 
@@ -189,72 +218,128 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
                 self.appendLog("Sesión EasyConn iniciada correctamente en \(bike.ip):\(bike.port)")
                 DispatchQueue.main.async {
                     self.phase = .connected
+                    self.isAutoReconnecting = false
+                    self.reconnectAttempt = 0
                     self.persistSnapshotIfNeeded(force: true)
                 }
             } catch {
+                self.sessionLock.lock()
                 self.session = nil
-                self.reportFatal("Fallo al iniciar sesión: \(error.localizedDescription)")
+                self.sessionLock.unlock()
+                self.reportFatal("Fallo al iniciar sesión: \(error.localizedDescription)", allowReconnect: true)
             }
         }
     }
 
     public func disconnect() {
+        userInitiatedDisconnect = true
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = nil
+        stopCurrentSessionOnly()
+        DispatchQueue.main.async {
+            if self.phase != .disconnected || self.isAutoReconnecting {
+                self.appendLog("Sesión desconectada por el usuario.")
+                self.persistSnapshotIfNeeded(force: true)
+            }
+            self.phase = .disconnected
+            self.isAutoReconnecting = false
+            self.reconnectAttempt = 0
+            self.currentFPS = 0
+        }
+    }
+
+    private func stopCurrentSessionOnly() {
+        sessionLock.lock()
         let existing = session
         session = nil
+        sessionLock.unlock()
         if let existing = existing {
             sessionQueue.async {
                 try? existing.stop()
             }
         }
+    }
+
+    private func scheduleAutoReconnectIfNeeded() {
+        guard !userInitiatedDisconnect,
+              let bike = lastBikeForReconnect else {
+            return
+        }
         DispatchQueue.main.async {
-            if self.phase != .disconnected {
-                self.appendLog("Sesión desconectada.")
-                self.persistSnapshotIfNeeded(force: true)
+            guard !self.userInitiatedDisconnect else { return }
+            let nextAttempt = self.reconnectAttempt + 1
+            guard nextAttempt <= Self.maxReconnectAttempts else {
+                self.isAutoReconnecting = false
+                self.appendLog("[Auto-reconexión] Límite de \(Self.maxReconnectAttempts) intentos alcanzado.")
+                return
             }
-            self.phase = .disconnected
-            self.currentFPS = 0
+            self.reconnectAttempt = nextAttempt
+            self.isAutoReconnecting = true
+            self.reconnectWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self, !self.userInitiatedDisconnect else { return }
+                self.connect(to: bike, targetFPS: self.lastTargetFPS, isAutoRetry: true)
+            }
+            self.reconnectWorkItem = work
+            self.appendLog("[Auto-reconexión] Reintento \(nextAttempt)/\(Self.maxReconnectAttempts) en 2.5 s...")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
         }
     }
 
+    /// Envío directo sin salto extra de cola: reduce la latencia entre Loopback/CarPlay y Go.
     public func pushH264Frame(_ annexBData: Data, source: String = "other") {
         guard !annexBData.isEmpty else { return }
-        sessionQueue.async { [weak self] in
-            guard let self = self, let activeSession = self.session else { return }
-            activeSession.pushFrame(annexBData)
-            let byteCount = annexBData.count
-            self.totalFrameBytes += Int64(byteCount)
-            self.totalFramesCount += 1
-            self.fpsWindowFrames += 1
-            let now = CFAbsoluteTimeGetCurrent()
-            let elapsed = now - self.fpsWindowStart
-            if elapsed >= 1.0 {
-                let measuredFPS = Double(self.fpsWindowFrames) / elapsed
-                let countDelta = self.fpsWindowFrames
-                let avgB = self.totalFramesCount > 0 ? Int(self.totalFrameBytes / self.totalFramesCount) : 0
-                self.fpsWindowStart = now
-                self.fpsWindowFrames = 0
-                DispatchQueue.main.async {
-                    self.currentFPS = measuredFPS
-                    self.framesSent += countDelta
-                    self.avgFrameBytes = avgB
-                    self.lastFrameBytes = byteCount
-                    if source == "mirror" {
-                        self.mirrorFrameCount += countDelta
-                    } else if source == "carplay" {
-                        self.carPlayFrameCount += countDelta
-                    }
-                    self.persistSnapshotIfNeeded(force: false)
+        sessionLock.lock()
+        let activeSession = session
+        sessionLock.unlock()
+        guard let activeSession = activeSession else { return }
+
+        activeSession.pushFrame(annexBData)
+
+        let byteCount = annexBData.count
+        let now = CFAbsoluteTimeGetCurrent()
+        var publishStats: (Double, Int, Int)?
+
+        statsLock.lock()
+        totalFrameBytes += Int64(byteCount)
+        totalFramesCount += 1
+        fpsWindowFrames += 1
+        let elapsed = now - fpsWindowStart
+        if elapsed >= 1.0 {
+            let measuredFPS = Double(fpsWindowFrames) / elapsed
+            let countDelta = fpsWindowFrames
+            let avgB = totalFramesCount > 0 ? Int(totalFrameBytes / totalFramesCount) : 0
+            fpsWindowStart = now
+            fpsWindowFrames = 0
+            publishStats = (measuredFPS, countDelta, avgB)
+        }
+        statsLock.unlock()
+
+        if let (measuredFPS, countDelta, avgB) = publishStats {
+            DispatchQueue.main.async {
+                self.currentFPS = measuredFPS
+                self.framesSent += countDelta
+                self.avgFrameBytes = avgB
+                self.lastFrameBytes = byteCount
+                if source == "mirror" {
+                    self.mirrorFrameCount += countDelta
+                } else if source == "carplay" {
+                    self.carPlayFrameCount += countDelta
                 }
+                self.persistSnapshotIfNeeded(force: false)
             }
         }
     }
 
-    private func reportFatal(_ msg: String) {
+    private func reportFatal(_ msg: String, allowReconnect: Bool = true) {
         appendLog("ERROR: \(msg)")
         DispatchQueue.main.async {
             self.phase = .error
             self.lastError = msg
             self.persistSnapshotIfNeeded(force: true)
+        }
+        if allowReconnect {
+            scheduleAutoReconnectIfNeeded()
         }
     }
 
@@ -269,6 +354,7 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
                 self.lastError = text
                 self.persistSnapshotIfNeeded(force: true)
             }
+            scheduleAutoReconnectIfNeeded()
         }
     }
 
@@ -324,7 +410,9 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
 
     public func onStopped() {
         appendLog("RideDaemon notificó cierre de sesión (onStopped).")
+        sessionLock.lock()
         session = nil
+        sessionLock.unlock()
         DispatchQueue.main.async {
             self.persistSnapshotIfNeeded(force: true)
             if self.phase != .error {
@@ -332,6 +420,7 @@ public final class RideDaemonManager: NSObject, ObservableObject, ApiMobileCallb
             }
             self.currentFPS = 0
         }
+        scheduleAutoReconnectIfNeeded()
     }
 
     private func handleMediaControlEvent(command: Int, payload: Data?) {

@@ -80,11 +80,8 @@ public final class HardwareH264Encoder {
             height: Int32(alignedH),
             codecType: kCMVideoCodecType_H264,
             encoderSpecification: nil,
-            imageBufferAttributes: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey as String: alignedW,
-                kCVPixelBufferHeightKey as String: alignedH
-            ] as CFDictionary,
+            // nil permite aceptar tanto NV12 nativo de ReplayKit como 32BGRA de CoreGraphics sin conversión extra
+            imageBufferAttributes: nil,
             compressedDataAllocator: nil,
             outputCallback: HardwareH264Encoder.compressionCallback,
             refcon: refCon,
@@ -103,7 +100,7 @@ public final class HardwareH264Encoder {
         VTSessionSetProperty(created, key: kVTCompressionPropertyKey_ProfileLevel, value: profileLevel)
         VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
         VTSessionSetProperty(created, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: 0 as CFNumber)
-        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: 5 as CFNumber)
+        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: 6 as CFNumber)
         VTSessionSetProperty(created, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: 0.25 as CFNumber)
         VTSessionSetProperty(created, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: safeFPS as CFNumber)
         VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AverageBitRate, value: safeBitrate as CFNumber)

@@ -27,9 +27,12 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private let decoder = LoopbackFrameDecoder()
     private let encoder = HardwareH264Encoder()
     private var transferSession: VTPixelTransferSession?
-    private var pixelBufferPool: CVPixelBufferPool?
-    private var poolWidth = 0
-    private var poolHeight = 0
+    private var nv12Pool: CVPixelBufferPool?
+    private var bgraPool: CVPixelBufferPool?
+    private var nv12PoolWidth = 0
+    private var nv12PoolHeight = 0
+    private var bgraPoolWidth = 0
+    private var bgraPoolHeight = 0
     private var latestScaledBuffer: CVPixelBuffer?
     private var repeatTimer: DispatchSourceTimer?
 
@@ -134,7 +137,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
             VTPixelTransferSessionInvalidate(ts)
             transferSession = nil
         }
-        pixelBufferPool = nil
+        nv12Pool = nil
+        bgraPool = nil
 
         if fd >= 0 {
             Darwin.shutdown(fd, SHUT_RDWR)
@@ -251,10 +255,11 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private func scalePixelBuffer(_ source: CVPixelBuffer, config: MirrorHandshakeConfig) -> CVPixelBuffer? {
         let outW = max(64, config.width & ~0x0F)
         let outH = max(64, config.height & ~0x0F)
-        guard let dest = dequeuePixelBuffer(width: outW, height: outH) else { return nil }
 
-        // Ruta ultrarrápida cuando no hay rotación ni márgenes
-        if config.rotation == .deg0 && config.margins.isZero, let ts = transferSession {
+        // Ruta ultrarrápida en NV12 nativo (62% menos ancho de banda, sin doble conversión BGRA)
+        if config.rotation == .deg0 && config.margins.isZero,
+           let ts = transferSession,
+           let nv12Dest = dequeuePixelBuffer(width: outW, height: outH, nv12: true) {
             let modeValue: CFString
             switch config.scaleMode {
             case .stretch:
@@ -265,13 +270,14 @@ final class SampleHandler: RPBroadcastSampleHandler {
                 modeValue = kVTScalingMode_Letterbox
             }
             VTSessionSetProperty(ts, key: kVTPixelTransferPropertyKey_ScalingMode, value: modeValue)
-            let status = VTPixelTransferSessionTransferImage(ts, from: source, to: dest)
+            let status = VTPixelTransferSessionTransferImage(ts, from: source, to: nv12Dest)
             if status == noErr {
-                return dest
+                return nv12Dest
             }
         }
 
-        // Ruta CoreImage (rotación, márgenes y los 3 modos exactos)
+        // Ruta CoreImage (solo si hay rotación o márgenes activos)
+        guard let dest = dequeuePixelBuffer(width: outW, height: outH, nv12: false) else { return nil }
         let srcImage = CIImage(cvPixelBuffer: source)
         let srcExtent = srcImage.extent
         let mL = CGFloat(max(0, min(outW / 3, config.margins.left)))
@@ -328,28 +334,41 @@ final class SampleHandler: RPBroadcastSampleHandler {
         return dest
     }
 
-    private func dequeuePixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {
-        if pixelBufferPool == nil || poolWidth != width || poolHeight != height {
-            var pool: CVPixelBufferPool?
-            let attrs: [String: Any] = [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey as String: width,
-                kCVPixelBufferHeightKey as String: height,
-                kCVPixelBufferIOSurfacePropertiesKey as String: [:]
-            ]
-            guard CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &pool) == kCVReturnSuccess else {
-                return nil
+    private func dequeuePixelBuffer(width: Int, height: Int, nv12: Bool) -> CVPixelBuffer? {
+        let pixelFormat: OSType = nv12 ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_32BGRA
+        if nv12 {
+            if nv12Pool == nil || nv12PoolWidth != width || nv12PoolHeight != height {
+                nv12Pool = createPool(width: width, height: height, pixelFormat: pixelFormat)
+                nv12PoolWidth = width
+                nv12PoolHeight = height
             }
-            pixelBufferPool = pool
-            poolWidth = width
-            poolHeight = height
+            guard let pool = nv12Pool else { return nil }
+            var pb: CVPixelBuffer?
+            return CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pb) == kCVReturnSuccess ? pb : nil
+        } else {
+            if bgraPool == nil || bgraPoolWidth != width || bgraPoolHeight != height {
+                bgraPool = createPool(width: width, height: height, pixelFormat: pixelFormat)
+                bgraPoolWidth = width
+                bgraPoolHeight = height
+            }
+            guard let pool = bgraPool else { return nil }
+            var pb: CVPixelBuffer?
+            return CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pb) == kCVReturnSuccess ? pb : nil
         }
-        guard let pool = pixelBufferPool else { return nil }
-        var pb: CVPixelBuffer?
-        guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pb) == kCVReturnSuccess else {
+    }
+
+    private func createPool(width: Int, height: Int, pixelFormat: OSType) -> CVPixelBufferPool? {
+        var pool: CVPixelBufferPool?
+        let attrs: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ]
+        guard CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &pool) == kCVReturnSuccess else {
             return nil
         }
-        return pb
+        return pool
     }
 
     // MARK: - POSIX Loopback TCP Client

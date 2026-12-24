@@ -18,6 +18,14 @@
       "screenshots": [],
       "versions": [
         {
+          "version": "0.3.0",
+          "date": "2026-12-24T08:33:13Z",
+          "localizedDescription": "Build automático v0.3.0: latencia mínima a 30 fps reales en Modo 1 (buffer de 2 frames, H.264 Main 4.5 Mbps, GOP corto), búsqueda y rutas nativas con Apple MapKit en Modo 2, importación .GPX mejorada (incluye Abrir en MotoCast y previsualización) y diagnóstico limpio sin spam de reloj.",
+          "downloadURL": "https://github.com/Kiden450/MotoCast-iOS/releases/download/v0.3.0/MotoCast-iOS.ipa",
+          "size": 3073575,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "0.2.0",
           "date": "2026-12-21T20:26:33Z",
           "localizedDescription": "Build automático v0.2.0: mapas gratuitos sin API key (ESRI Oscuro/Claro, OSM, OpenTopoMap Trail, Satélite), importación de rutas .GPX, sockets POSIX para ReplayKit con refresco estático, accesos rápidos a Waze/Google Maps/OsmAnd/DMD2/Wikiloc y diagnóstico persistente.",
